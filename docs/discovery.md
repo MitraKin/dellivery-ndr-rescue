@@ -1,81 +1,80 @@
 # Discovery note: NDR rescue pilot
 
-**Client:** Dellivery, Last-Mile Operations (sponsor: Ritu Malhotra). **Sources:** client brief, kick-off call, 2,000 NDR events, 300 sample conversations, TMS sandbox tests on 22 Dec 2026.
-
-## The problem
-
-About 18% of cash-on-delivery (COD) shipments fail on the first attempt. The desk reaches about 35% of those customers, usually after the courier has already marked the shipment for return. Each return (RTO) costs the brand ₹150 to ₹200, and brands are leaving over it. Most of these failures look fixable: the customer was out, had no cash, or the address was incomplete.
+An NDR (non-delivery report) is a delivery attempt that failed. An RTO (return to origin) is a shipment sent back to the brand. The pilot aims to fix NDRs by chat before they become RTOs.
 
 ## Users
 
 | User | What they need |
 |---|---|
-| Customer | A quick fix in their own language, and no spam |
-| NDR desk, 40 agents (lead: Fatima) | One screen with every conversation, and the ability to take over |
-| Ops head (Ritu) | Shipments rescued, and the cost per rescue |
-| Courier | One correct instruction per shipment, never two |
-| TMS engineer (Karan), Legal, brands | Safe API use, no personal data in AI logs, no unapproved promises |
+| Customer | A quick fix by chat in English, Hindi, Hinglish or Tamil, without spam |
+| NDR desk: 40 people, led by Fatima | One screen with every conversation, and the ability to take over any of them |
+| Ops head: Ritu | How many shipments were rescued, and the cost of each rescue |
+| Courier | One correct instruction per shipment. Couriers are penalised for double bookings |
+| Brands | Fewer returns, and no promises made in their name |
+| TMS team (Karan) and Legal | Safe use of the TMS, no customer data in AI logs, and STOP respected |
 
 ## Today's process
 
-1. The courier marks a failed delivery and the event appears in the TMS.
-2. An agent works through a spreadsheet and calls the customer.
-3. If the customer answers, we assume the agent updates the TMS by hand (to confirm with Fatima). If not, the shipment is usually returned.
+1. A cash-on-delivery (COD) attempt fails. This happens to about 18% of COD shipments.
+2. The courier records the reason, and it appears in the TMS, Dellivery's transport system.
+3. The desk works through a spreadsheet and calls customers by hand.
+4. About 35% are reached, usually after the shipment has already been marked for return.
+5. If the customer is reached, the desk arranges a fix. If not, the shipment usually goes back, which costs the brand ₹150 to ₹200.
 
-It breaks down because calls come late and about 65% of customers are never reached.
+The reasons in the 2,000 sample events show that most failures could be fixed with a short conversation:
 
-## What the data shows
+| Reason | Share | Likely fix |
+|---|---|---|
+| Customer not reachable | 38% | Agree a new slot |
+| Address issue | 23% | Get the house number, landmark and correct pincode |
+| Asked for a later date | 14% | Agree a new slot |
+| Customer refused, or says they didn't order | 13% | Confirm once, then return it |
+| Cash not ready | 12% | Switch to online payment |
 
-- **Reasons:** not reachable 38%, address issue 23%, asked for a later date 14%, refused 13%, cash not ready 12%.
-- **Urgency:** 51% of events are already on the second attempt.
-- **Timing:** half of the failures are logged between 9pm and 9am IST, so a strict 30-minute rule would mean messaging people at night.
-- **Language:** 31% of events have no preferred language. Hinglish is never listed, yet it makes up 29% of the sample conversations.
+About half of these events are already on the second attempt, so speed matters.
 
 ## Success metrics
 
-| Metric | Today | Pilot target | How we measure it |
+| Metric | Today | Target after 4 weeks | How it is measured |
 |---|---|---|---|
-| RTO rate, pilot brands | 31% | Below 24% | TMS final status, same definition before and after |
-| Re-attempt success | Not known | Above 70% | Delivered ÷ re-attempts made |
-| Median time to resolve | Not known | Under 2 hours | NDR received to outcome saved in the TMS |
-| Contacted within 30 minutes | Not known | 95%, in contact hours | NDR received to first message |
-| Cost per rescued shipment | Not known | Below ₹10 | AI, messaging and hosting cost ÷ rescues |
-| Double bookings, messages after STOP, false promises | Not known | Zero | Automated checks and a daily audit |
+| **RTO rate** on pilot brands | 31% | Below 24% | Shipments returned, counted the same way before and after |
+| **Re-attempt success** | Not known | Above 70% | Delivered ÷ re-attempts made |
+| Median time to resolve | Not known | Under 2 hours | From the failed attempt to the result saved in the TMS |
+| First message sent | Not known | Within 30 minutes | From the failed attempt to our first message |
+| Cost per rescued shipment | Not known | Below ₹10 | AI, messaging and hosting cost ÷ rescued shipments |
+| Double bookings, messages after STOP, false promises | Not known | Zero | Automated tests and a daily check |
 
-**"Rescued" means delivered after our conversation.** The sandbox has shown us no delivery results, so the pilot console reports *rescues booked*: a re-attempt saved in the TMS. The two must not be mixed up when reporting to finance.
+A shipment counts as **rescued** only when it is delivered after our conversation. The TMS sandbox shows bookings but not deliveries, so the pilot console will report "rescues booked" and label it that way.
 
-## Scope
+## Scope and non-scope
 
-**In the pilot**
-- Chat in English, Hindi, Hinglish and Tamil, through a WhatsApp-style web chat.
-- Four fixes: new slot, corrected address with pincode check, switch to prepaid, confirmed return.
-- One reminder, then handover to the desk. STOP opts the customer out.
-- TMS write-back, a timeline per shipment, and an ops console with human takeover and metrics.
+**In scope**
 
-**Not in the pilot**
-- Real WhatsApp sending, which needs business approval and approved message templates.
-- Refunds, discounts, complaints about the product, or changes to the order.
-- Changing a slot after it is booked. The desk handles this, to avoid sending the courier twice.
-- Courier app changes, other languages, and desk logins with roles.
+- Read NDRs from the TMS and start the right conversation for each reason.
+- Agree one of four results: new slot, corrected address with a pincode check, switch to prepaid, or confirmed return.
+- Repeat the result back, get a yes, and save it to the TMS.
+- Send one reminder if there is no reply, then pass the case to the desk.
+- Close politely if the customer refuses or is abusive. Opt them out if they say STOP.
+- Give the desk a console with live conversations, filters, a timeline per shipment, human takeover and metrics.
 
-**If time allows:** settings per brand, then voice calls to customers who don't reply.
+**Out of scope**
+
+- Sending on real WhatsApp. The pilot uses a WhatsApp-style web chat.
+- Refunds, discounts, free delivery, and changes to the order itself.
+- Changing a slot after it is booked. The desk handles this, so the courier isn't booked twice.
+- Changes to the courier app, and any other languages.
+
+**Only after the core work is done:** settings per brand, and voice calls to customers who don't reply.
 
 ## Risks
 
-| Risk | What we do about it |
+| Risk | What we will do |
 |---|---|
-| **The courier is sent twice** because a write is retried or changed | Fixed idempotency key per write, one automatic booking per NDR, and a check of the TMS reply |
-| **The TMS is slow, limited or down** (30 requests a minute) | Queue with retries. Customer writes go before polling. We say "booked" only after the TMS confirms |
-| **Personal data reaches the AI provider** | Phone numbers, names and addresses are removed first, and addresses are read by our own code |
-| **The agent promises money off** | Replies come from approved templates, so the AI never writes an offer |
-| **The agent misunderstands the customer** | It repeats the outcome back and waits for a yes. If still unclear, a person takes over |
-| **A customer who opted out is messaged again** | The TMS stores opt-out per shipment, so we also keep our own list per customer |
-| **Volume outgrows the rate limit** | One write each for 2,000 NDRs takes at least 67 minutes. A higher limit is needed before full rollout |
-
-## Questions for Dellivery
-
-1. **What is the 31% RTO rate a share of?** Only 18% of COD orders fail the first attempt, so 31% can't be a share of all COD orders unless the pilot brands are far worse than average. We need this before claiming any improvement.
-2. **Can we hold night-time messages until 9am?** We assume yes, and count the 30 minutes within contact hours. Legal should confirm the hours.
-3. **How long before the reminder and the handover?** We assume a reminder after 1 hour and the desk after 2 hours.
-4. **Is a new slot needed after an address change or a switch to prepaid?** In the sandbox neither one books a delivery, so we ask the customer for a slot.
-5. **Which brands join the pilot, and is there a comparison group?** Without one we can't show that the agent caused the change.
+| **The courier is booked twice.** In our tests, sending a booking twice without a key logged two re-attempts | Give every write its own key, check each reply, and allow one automatic booking per NDR |
+| **The TMS fails or is slow.** It returns errors at times and allows 30 requests a minute, so 2,000 updates take over an hour | Queue and retry. Tell the customer "booked" only after the TMS confirms it |
+| **Customer data reaches the AI provider** | Remove names, phone numbers and addresses first. Keep them out of logs |
+| **The agent promises money off** | Use approved reply templates. The AI never writes an offer |
+| **The agent misunderstands.** Hinglish is 29% of the sample chats but is never listed as a preferred language | Reply in the language the customer writes in, confirm every result, and pass unclear cases to the desk |
+| **Someone is messaged after STOP.** The TMS sets opt-out on one shipment, not on the customer | Keep our own opt-out list for each customer |
+| **Customers are messaged at night.** Half of the sample failures are logged between 9pm and 9am | Hold first messages until 9am, if Ritu and Legal agree. The 30-minute target would then apply in the daytime |
+| **The 31% baseline is unclear.** Only 18% of COD shipments fail the first attempt, so 31% is probably not a share of all COD shipments | Agree the exact definition with Ritu before the pilot starts |
