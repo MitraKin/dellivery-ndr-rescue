@@ -1,0 +1,6 @@
+[project]
+name = "dellivery-ndr-rescue"
+version = "0.1.0"
+description = "Chat agent that rescues failed cash-on-delivery shipments before they are returned"
+requires-python = ">=3.13"
+dependencies = []
