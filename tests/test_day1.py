@@ -656,6 +656,18 @@ class TestWriteQueueBasics:
             env.queue.enqueue(ndr.id, action, payload)
         assert count(env, TmsWrite) == 0
 
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"line1": "Flat 42"},  # fields missing
+            ADDRESS | {"line1": ["Flat 42"]},  # wrong type
+        ],
+    )
+    def test_bad_details_do_not_show_the_address(self, env, ndr, payload):
+        with pytest.raises(ValueError) as error:
+            env.queue.enqueue(ndr.id, WriteAction.ADDRESS, payload)
+        assert "Flat 42" not in "".join(traceback.format_exception(error.value))
+
     def test_each_write_has_its_own_key(self, env):
         ids = []
         for _ in range(5):
