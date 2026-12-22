@@ -409,10 +409,18 @@ class FakeTms:
         return awbs
 
     def _event(self, awb: str) -> dict[str, object]:
-        """The NDR as the TMS lists it: only EVENT_FIELDS, minus any field a test broke."""
+        """The NDR as the TMS lists it: only EVENT_FIELDS, minus any field a test broke.
+
+        The list shows status as open or closed. Only an NDR still waiting for action is open.
+        """
         shipment = self.shipments[awb]
         broken = self._broken.get(str(shipment["ndr_id"]), set())
-        return {name: copy.deepcopy(shipment[name]) for name in EVENT_FIELDS if name in shipment and name not in broken}
+        event = {
+            name: copy.deepcopy(shipment[name]) for name in EVENT_FIELDS if name in shipment and name not in broken
+        }
+        if "status" not in broken:
+            event["status"] = "open" if shipment["status"] == Status.NDR else "closed"
+        return event
 
     def _check_pincode(self, pincode: str) -> _Answer:
         if DIGITS.fullmatch(pincode) is None:

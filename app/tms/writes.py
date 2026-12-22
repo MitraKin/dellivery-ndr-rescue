@@ -181,9 +181,13 @@ class WriteQueue:
             record(session, ndr_pk, WRITE_REQUESTED, _describe(action, details), source.value, now)
             return write.id
 
-    def process(self, write_id: int) -> WriteStatus:
-        """Send this write, and any unfinished older one for its NDR first. Returns where this write now stands."""
-        deadline = self._clock.now() + timedelta(seconds=self._budget_seconds)
+    def process(self, write_id: int, *, deadline: datetime | None = None) -> WriteStatus:
+        """Send this write, and any unfinished older one for its NDR first. Returns where this write now stands.
+
+        Without a deadline, the write gets the full sending budget. A caller with less time left passes its own.
+        """
+        if deadline is None:
+            deadline = self._clock.now() + timedelta(seconds=self._budget_seconds)
         with self._sessions() as session:
             ndr_pk = _load_write(session, write_id).ndr_pk
         self._send_in_order(ndr_pk, deadline, up_to=write_id)

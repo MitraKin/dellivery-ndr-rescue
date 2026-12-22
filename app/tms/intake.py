@@ -39,6 +39,14 @@ class SyncResult:
     complete: bool
 
 
+@dataclass(frozen=True)
+class LoadedNdr:
+    """An NDR we now hold: its database id, and whether the TMS still lists it as open."""
+
+    ndr_pk: int
+    is_open: bool
+
+
 @dataclass
 class _Run:
     """State of one sync run. Keeps every page read, so no page is read twice in one run."""
@@ -89,6 +97,21 @@ class NdrIntake:
         if event is None:
             return False
         return self._save(account_id, [event]) == 1
+
+    def load(self, account_id: int, awb: str, *, deadline: datetime | None = None) -> LoadedNdr | None:
+        """Read one NDR from the TMS, save it if it is new, and say whether it is still open.
+
+        Returns None if the TMS has no NDR with this shipment number.
+        """
+        event = self._client_for(account_id).get_ndr(awb, deadline=deadline)
+        if event is None:
+            return None
+        self._save(account_id, [event])
+        with self._sessions() as session:
+            ndr_pk = session.scalars(
+                select(Ndr.id).where(Ndr.account_id == account_id, Ndr.ndr_id == event.ndr_id)
+            ).one()
+        return LoadedNdr(ndr_pk=ndr_pk, is_open=event.status == "open")
 
     def _find_new(self, client: TmsClient, run: _Run, *, full_read_running: bool) -> None:
         """Read page 1 for the total, then the last page. Read further back only when no full read is running."""

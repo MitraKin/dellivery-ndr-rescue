@@ -40,6 +40,8 @@ class NdrEvent(BaseModel):
     cod_amount: int
     customer: Customer
     address: Address
+    # "open" while the NDR still needs action, "closed" once it has been resolved.
+    status: str = "open"
 
 
 class NextAttempt(BaseModel):

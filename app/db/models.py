@@ -133,3 +133,84 @@ class TimelineEvent(Base):
     detail: Mapped[str | None] = mapped_column(Text, nullable=True)
     actor: Mapped[str] = mapped_column(String(20))
     at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+
+class Conversation(Base):
+    """One chat about one NDR. Only one conversation per NDR is current; older ones are marked replaced."""
+
+    __tablename__ = "conversations"
+    __table_args__ = (
+        Index(
+            "uq_conversations_one_current",
+            "ndr_pk",
+            unique=True,
+            sqlite_where=text("replaced_at IS NULL"),
+            postgresql_where=text("replaced_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # Shown to the customer in the chat link. Never used with the AI, which gets ai_session_id.
+    public_id: Mapped[str] = mapped_column(String(64), unique=True)
+    ai_session_id: Mapped[str] = mapped_column(String(64))
+    ndr_pk: Mapped[int] = mapped_column(ForeignKey("ndrs.id"), index=True)
+    step: Mapped[str] = mapped_column(String(20))
+    language: Mapped[str] = mapped_column(String(20))
+    control: Mapped[str] = mapped_column(String(10))
+    request: Mapped[dict] = mapped_column(JSON)
+    asked_for: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    unclear_count: Mapped[int] = mapped_column(Integer)
+    outcome: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    desk_replied: Mapped[bool] = mapped_column(Boolean)
+    # The customer's "yes" message. Plain integer, not a foreign key, so the two tables can be created in order.
+    confirmed_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    link_owed: Mapped[bool] = mapped_column(Boolean)
+    shipment_read_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    locked_until: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    closed_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    replaced_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+
+
+class Message(Base):
+    """One message in a conversation, from the customer, the bot or the desk."""
+
+    __tablename__ = "messages"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(ForeignKey("conversations.id"), index=True)
+    sender: Mapped[str] = mapped_column(String(10))
+    text: Mapped[str] = mapped_column(Text)
+    # The reply keys of a bot message, separated by commas. 300 characters allows several keys.
+    template: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    # Plain integer, not a foreign key, for the same reason as confirmed_by.
+    reply_to: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    handled_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+
+
+class OptOut(Base):
+    """A customer who said STOP. The phone is kept only as a fingerprint."""
+
+    __tablename__ = "opt_outs"
+    __table_args__ = (UniqueConstraint("account_id", "phone_hash", name="uq_opt_outs_account_phone"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    account_id: Mapped[int] = mapped_column(ForeignKey("tms_accounts.id"))
+    phone_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime)
+
+
+class AiCall(Base):
+    """What one AI call cost and how it ended. Never the text that was sent."""
+
+    __tablename__ = "ai_calls"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(ForeignKey("conversations.id"), index=True)
+    model: Mapped[str] = mapped_column(String(100))
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    duration_ms: Mapped[int] = mapped_column(Integer)
+    result: Mapped[str] = mapped_column(String(30))
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime)

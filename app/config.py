@@ -19,3 +19,13 @@ class Settings(BaseSettings):
     tms_timeout_seconds: float = 10
     write_budget_seconds: float = 45
     desk_alert_seconds: float = 900
+
+    # Optional, so that the app and the Day 1 tests still start without an AI key.
+    cmd_api_key: SecretStr | None = None
+    cmd_model: str = "claude-haiku-5-5"
+    cmd_base_url: str = "https://api.commandcode.ai/provider/v1"
+    ai_timeout_seconds: float = 10
+    turn_budget_seconds: float = 45
+    eval_hooks_enabled: bool = False
+    # An invented address until we have the real desk address.
+    desk_contact: str = "support@example.com"
