@@ -1279,6 +1279,22 @@ class TestEndpoints:
         assert web.http.post(WEBHOOK, content=body).status_code == 400
         assert web.tms.requests == []
 
+    @pytest.mark.parametrize(
+        "body",
+        [b"[" * 100_000, b'{"awb": "\\ud800"}', b'{"awb": "' + b"A" * 101 + b'"}'],
+        ids=["nested too deeply", "invalid character", "too long"],
+    )
+    def test_webhook_refuses_a_malformed_body(self, web, body):
+        assert web.http.post(WEBHOOK, content=body).status_code == 400
+        assert web.tms.requests == []
+
+    def test_the_request_log_is_off_because_the_path_holds_the_secret(self, web):
+        """uvicorn logs every request path at INFO."""
+        logger = logging.getLogger("uvicorn.access")
+        logger.setLevel(logging.INFO)
+        create_app(web.http.app.state.settings)
+        assert not logger.isEnabledFor(logging.INFO)
+
     def test_webhook_needs_the_right_secret(self, web):
         event = web.tms.add_ndr()
         assert web.http.post("/api/webhooks/tms/wrong", json=event).status_code == 404
