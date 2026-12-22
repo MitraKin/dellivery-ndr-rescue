@@ -1423,6 +1423,19 @@ class TestSafety:
         with pytest.raises(ValueError):
             Settings(_env_file=None)
 
+    @pytest.mark.parametrize("missing", ["tms_api_key", "database_url", "app_secret", "cron_secret", "webhook_secret"])
+    def test_a_missing_setting_does_not_show_the_others(self, monkeypatch, missing):
+        names = ["tms_api_key", "database_url", "app_secret", "cron_secret", "webhook_secret"]
+        for name in names:
+            monkeypatch.delenv(name.upper(), raising=False)
+        values = {name: f"start{i}-{uuid.uuid4()}-end{i}" for i, name in enumerate(names) if name != missing}
+        with pytest.raises(ValueError) as error:
+            Settings(_env_file=None, **values)
+        shown = "".join(traceback.format_exception(error.value))
+        assert missing in shown
+        # A long message is cut in the middle, so look for either end of each value.
+        assert not any(v[:6] in shown or v[-4:] in shown for v in values.values())
+
     @pytest.mark.parametrize("name", ["tms_api_key", "database_url", "app_secret", "cron_secret", "webhook_secret"])
     def test_a_blank_setting_stops_the_app(self, name):
         values = {

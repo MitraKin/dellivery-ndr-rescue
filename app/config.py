@@ -7,7 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     """All app settings. Secrets and the database URL have no default and cannot be blank."""
 
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", hide_input_in_errors=True)
 
     tms_base_url: str = "https://d2fx6o52qv8n2b.cloudfront.net"
     tms_api_key: SecretStr = Field(min_length=1)
