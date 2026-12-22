@@ -9,6 +9,7 @@ import logging
 import os
 import random
 import threading
+import traceback
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
@@ -161,6 +162,20 @@ def timeline(env, ndr_id):
 
 def posts(env):
     return [r for r in env.tms.requests if r.method == "POST"]
+
+
+def client_answered_by(env, handler):
+    """A client whose requests go to handler, for replies the fake TMS cannot give."""
+    return TmsClient(
+        account_id=env.account_id,
+        api_key=env.tms.api_key,
+        base_url=BASE_URL,
+        limiter=env.limiter,
+        clock=env.clock,
+        transport=httpx.MockTransport(handler),
+        timeout_seconds=10,
+        jitter=lambda: 0.0,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -338,6 +353,13 @@ class TestClientReads:
     def test_unknown_ndr_is_none(self, env):
         assert env.client.get_ndr("NOPE") is None
 
+    @pytest.mark.parametrize("awb", ["", "NOPE"])
+    def test_an_ndr_for_another_shipment_is_never_returned(self, env, awb):
+        """The real TMS answers a blank shipment number with the first page of all open NDRs."""
+        page = {"data": [env.tms.add_ndr(), env.tms.add_ndr()], "total": 2, "next_page": None}
+        client = client_answered_by(env, lambda request: httpx.Response(200, json=page))
+        assert client.get_ndr(awb) is None
+
     def test_missing_language_is_allowed(self, env):
         event = env.tms.add_ndr(preferred_language=None)
         assert env.client.get_ndr(event["awb"]).customer.preferred_language is None
@@ -347,6 +369,12 @@ class TestClientReads:
             env.tms.add_ndr()
         page = env.client.list_ndrs(status="open", page=2)
         assert (len(page.data), page.total, page.next_page) == (10, 60, None)
+
+    def test_a_time_without_a_time_zone_does_not_stop_the_page(self, env):
+        env.tms.add_ndr(attempted_at="2026-12-22T10:00:00")
+        good = env.tms.add_ndr(attempted_at="2026-12-22T10:00:00.123Z")
+        page = env.client.list_ndrs()
+        assert ([event.awb for event in page.data], page.skipped) == ([good["awb"]], 1)
 
     def test_reads_a_shipment(self, env, ndr):
         shipment = env.client.get_shipment(ndr.awb)
@@ -428,6 +456,13 @@ class TestClientRetries:
             client.get_shipment("ANY")
         assert len(env.tms.requests) == 1
 
+    def test_a_broken_reply_does_not_show_customer_details(self, env):
+        """A logged error prints its whole trace, so the trace must be clean too."""
+        event = env.tms.add_ndr(customer={"phone": "+910000098765"})  # no name, so the reply is not valid
+        with pytest.raises(TmsUnavailable) as error:
+            env.client.get_ndr(event["awb"])
+        assert "98765" not in "".join(traceback.format_exception(error.value))
+
     def test_refusal_carries_the_code_and_is_not_retried(self, env, ndr):
         with pytest.raises(TmsRejected) as error:
             env.client.reattempt(ndr.awb, date(2026, 12, 31), "morning", idempotency_key=key())
@@ -444,6 +479,22 @@ class TestClientWrites:
         assert reply.next_attempt.slot == "evening"
         assert {r.key for r in posts(env)} == {k}
         assert len({str(r.body) for r in posts(env)}) == 1
+        assert len(env.tms.bookings(ndr.awb)) == 1
+
+    def test_a_reply_that_cannot_be_decoded_is_retried_with_the_same_key(self, env, ndr):
+        fake = env.tms.transport()
+
+        def damage_the_first_reply(request):
+            response = fake.handle_request(request)
+            if len(posts(env)) > 1:
+                return response
+            return httpx.Response(200, headers={"Content-Encoding": "gzip"}, stream=httpx.ByteStream(b"not gzip"))
+
+        client = client_answered_by(env, damage_the_first_reply)
+        k = key()
+        reply = client.reattempt(ndr.awb, date(2026, 12, 23), "evening", idempotency_key=k)
+        assert reply.next_attempt.slot == "evening"
+        assert [r.key for r in posts(env)] == [k, k]
         assert len(env.tms.bookings(ndr.awb)) == 1
 
     @pytest.mark.parametrize("bad_key", ["", None])

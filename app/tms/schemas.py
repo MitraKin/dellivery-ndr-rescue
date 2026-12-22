@@ -1,8 +1,6 @@
 """Pydantic models for TMS data."""
 
-from datetime import datetime
-
-from pydantic import BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict
 
 
 class Customer(BaseModel):
@@ -37,7 +35,7 @@ class NdrEvent(BaseModel):
     reason_code: str
     courier_remark: str | None = None
     attempt_no: int
-    attempted_at: datetime
+    attempted_at: AwareDatetime
     payment_mode: str
     cod_amount: int
     customer: Customer
