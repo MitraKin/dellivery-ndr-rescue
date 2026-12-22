@@ -1,5 +1,8 @@
 """Error types raised by the TMS client."""
 
+# The code of a 4xx reply that carries no TMS error code, so it may not be from the TMS itself.
+UNKNOWN_CODE = "UNKNOWN"
+
 
 class TmsError(Exception):
     """Base class for TMS errors."""

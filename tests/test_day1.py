@@ -872,6 +872,43 @@ class TestWriteQueueUnderFailure:
         write = get_write(env, write_id)
         assert (write.status, write.error_code) == (WriteStatus.REJECTED, "BAD_DATE")
 
+    def test_a_block_page_after_a_lost_reply_never_books_twice(self, env, ndr):
+        """A 4xx page from a proxy is not a TMS refusal, and the first try may have been saved."""
+        fake, tries = env.tms.transport(), []
+
+        def block_the_second_try(request):
+            tries.append(request)
+            if len(tries) == 2:
+                return httpx.Response(403, html="<html>Request blocked</html>")
+            return fake.handle_request(request)
+
+        client = client_answered_by(env, block_the_second_try)
+        queue = WriteQueue(env.sessions, lambda account_id: client, env.clock)
+        env.tms.fail_next(Fault.LOST_RESPONSE)
+        write_id = queue.enqueue(ndr.id, WriteAction.REATTEMPT, TOMORROW)
+        assert queue.process(write_id) is not WriteStatus.REJECTED
+        with pytest.raises(AlreadyBooked):
+            queue.enqueue(ndr.id, WriteAction.REATTEMPT, LATER)
+        env.clock.sleep(300)
+        queue.process_due()
+        assert get_write(env, write_id).status == WriteStatus.CONFIRMED
+        assert len(env.tms.bookings(ndr.awb)) == 1
+
+    def test_one_broken_account_does_not_stop_the_others(self, env, ndr):
+        env.tms.extra_keys.add("second-key")
+        with env.sessions.begin() as s:
+            broken = get_or_create_account(s, env.box, "second-key", BASE_URL).id
+        env.intake.ingest_awb(broken, env.tms.add_ndr()["awb"])
+        with env.sessions.begin() as s:
+            s.get(TmsAccount, broken).encrypted_key = "cannot be decrypted"
+            broken_ndr = s.scalars(select(Ndr.id).where(Ndr.account_id == broken)).one()
+        stuck = env.queue.enqueue(broken_ndr, WriteAction.REATTEMPT, TOMORROW)
+        good = env.queue.enqueue(ndr.id, WriteAction.REATTEMPT, TOMORROW)
+        assert env.queue.process_due() == 1
+        assert get_write(env, good).status == WriteStatus.CONFIRMED
+        assert get_write(env, stuck).status == WriteStatus.SENT
+        assert "WRITE_NEEDS_DESK" in timeline(env, broken_ndr)
+
     @pytest.mark.parametrize("seed", range(4))
     def test_100_bookings_with_random_failures(self, env, seed):
         """The main promise of Day 1: nothing booked twice, nothing lost."""

@@ -16,7 +16,7 @@ import httpx
 from pydantic import ValidationError
 
 from app.clock import Clock
-from app.tms.errors import TmsAuthError, TmsRejected, TmsUnavailable
+from app.tms.errors import UNKNOWN_CODE, TmsAuthError, TmsRejected, TmsUnavailable
 from app.tms.limiter import Priority, RateLimiter
 from app.tms.schemas import NdrEvent, NdrPage, PincodeInfo, Shipment
 
@@ -243,7 +243,7 @@ def _retry_after_seconds(response: httpx.Response) -> int:
 
 
 def _rejection(response: httpx.Response) -> TmsRejected:
-    code, message = "UNKNOWN", "The TMS refused the request"
+    code, message = UNKNOWN_CODE, "The TMS refused the request"
     with contextlib.suppress(ValueError, KeyError, TypeError):
         error = response.json()["error"]
         code, message = str(error["code"]), str(error["message"])
