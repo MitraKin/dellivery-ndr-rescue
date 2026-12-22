@@ -1066,6 +1066,32 @@ class TestIntake:
         self.sync_all(env)
         assert count(env, Ndr) == 300
 
+    def test_failed_runs_do_not_move_the_full_load_backwards(self, env):
+        for _ in range(300):
+            env.tms.add_ndr()
+        with env.sessions.begin() as s:
+            s.get(TmsAccount, env.account_id).full_sync_page = 3
+        for _ in range(3):
+            env.clock.sleep(120)
+            env.tms.clear_faults()
+            env.tms.fail_after(2, Fault.ERROR_BEFORE)  # pages 1 and 6 load, then page 3 fails
+            assert env.intake.sync(env.account_id).complete is False
+        with env.sessions() as s:
+            assert s.get(TmsAccount, env.account_id).full_sync_page == 3
+
+    def test_a_wrong_next_page_does_not_skip_pages(self, env):
+        """Following next_page blindly could skip pages, or go round in a loop."""
+        for _ in range(200):
+            env.tms.add_ndr()
+        fake = env.tms.transport()
+
+        def always_point_to_page_4(request):
+            page = fake.handle_request(request).json()
+            return httpx.Response(200, json=page | {"next_page": page["next_page"] and 4})
+
+        client = client_answered_by(env, always_point_to_page_4)
+        assert NdrIntake(env.sessions, lambda account_id: client, env.clock).sync(env.account_id).created == 200
+
     @pytest.mark.parametrize("missing", ["customer", "awb", "reason_code"])
     def test_one_broken_event_does_not_stop_the_rest(self, env, missing):
         events = [env.tms.add_ndr() for _ in range(3)]
