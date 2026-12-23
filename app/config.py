@@ -29,3 +29,10 @@ class Settings(BaseSettings):
     eval_hooks_enabled: bool = False
     # An invented address until we have the real desk address.
     desk_contact: str = "support@example.com"
+    # Without a password there is no ops console.
+    console_password: SecretStr | None = None
+    # How old a failed delivery may be to get a chat by itself. 0 means off.
+    auto_start_hours: int = Field(default=0, ge=0)
+    # How long a customer may stay silent before the one reminder, and before the desk gets the chat.
+    reminder_minutes: int = Field(default=60, gt=0)
+    desk_minutes: int = Field(default=120, gt=0)

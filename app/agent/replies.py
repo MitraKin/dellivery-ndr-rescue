@@ -62,6 +62,7 @@ class ReplyKey(StrEnum):
     ALREADY_ARRANGED = "already_arranged"
     TOO_LONG = "too_long"
     THANKS = "thanks"
+    REMINDER = "reminder"
 
 
 @dataclass(frozen=True)

@@ -5,7 +5,6 @@ and the row lock is always the first statement of a transaction.
 """
 
 import logging
-import secrets
 import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -15,11 +14,28 @@ from sqlalchemy import ColumnElement, and_, func, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.agent.address import read_address
+from app.agent.chats import (
+    BOT,
+    CONFIRMATION_ASKED,
+    CONTROL_BOT,
+    CONTROL_DESK,
+    CONVERSATION_CLOSED,
+    CUSTOMER,
+    CUSTOMER_CONFIRMED,
+    CUSTOMER_OPTED_OUT,
+    HANDED_TO_DESK,
+    MESSAGE_UNDERSTOOD,
+    lock_chat,
+    may_speak,
+    state_of,
+)
 from app.agent.decide import Decision, Reading, Reply, SaveResult, decide, report
+from app.agent.opening import Opener, Started
 from app.agent.optouts import add_opt_out, is_opted_out, phone_hash
-from app.agent.readers import Signal, last_day, read_days, read_language, read_signal, read_slots
-from app.agent.replies import ReplyKey, render
+from app.agent.readers import Signal, read_days, read_language, read_signal, read_slots
+from app.agent.replies import ReplyKey
 from app.agent.saving import Agreement, Saver, agreed_writes, is_final
+from app.agent.speaker import Speaker
 from app.agent.types import Ask, Language, Outcome, RescueRequest, State, Step
 from app.clock import IST, Clock
 from app.db.models import Conversation, Message, Ndr, TimelineEvent, TmsWrite
@@ -50,29 +66,6 @@ UNHANDLED_AFTER = timedelta(seconds=60)
 SHIPMENT_FRESH_FOR = timedelta(minutes=10)
 OPEN_STATUS = "NDR"
 
-CUSTOMER = "customer"
-BOT = "bot"
-CONTROL_BOT = "bot"
-CONTROL_DESK = "desk"
-TAMIL_CITIES = frozenset({"Chennai", "Coimbatore"})
-ARRANGEMENTS = (WriteAction.REATTEMPT.value, WriteAction.RTO.value)
-OPENINGS = {
-    "CUSTOMER_NOT_REACHABLE": ReplyKey.OPENING_NOT_REACHABLE,
-    "ADDRESS_ISSUE": ReplyKey.OPENING_ADDRESS,
-    "FUTURE_DELIVERY_REQUESTED": ReplyKey.OPENING_LATER,
-    "CUSTOMER_REFUSED": ReplyKey.OPENING_REFUSED,
-    "COD_NOT_READY": ReplyKey.OPENING_NO_CASH,
-}
-
-# Timeline events. The details hold intent, day, slot, date, outcome or a desk reason, never text.
-CONVERSATION_STARTED = "CONVERSATION_STARTED"
-MESSAGE_UNDERSTOOD = "MESSAGE_UNDERSTOOD"
-CONFIRMATION_ASKED = "CONFIRMATION_ASKED"
-CUSTOMER_CONFIRMED = "CUSTOMER_CONFIRMED"
-HANDED_TO_DESK = "HANDED_TO_DESK"
-CONVERSATION_CLOSED = "CONVERSATION_CLOSED"
-CUSTOMER_OPTED_OUT = "CUSTOMER_OPTED_OUT"
-
 _log = logging.getLogger(__name__)
 
 
@@ -82,14 +75,6 @@ class NdrNotFound(Exception):
 
 class ConversationNotFound(Exception):
     """No conversation has this public id."""
-
-
-@dataclass(frozen=True)
-class Started:
-    """A new conversation: its public id, and the opening messages the bot sent (none if nothing was sent)."""
-
-    public_id: str
-    messages: list[str]
 
 
 @dataclass(frozen=True)
@@ -146,16 +131,6 @@ class _Answer:
     opted_out_in_tms: bool = False
 
 
-@dataclass(frozen=True)
-class _Opening:
-    """The first state of a new chat, and the first message if there is one."""
-
-    step: Step
-    outcome: Outcome | None
-    key: ReplyKey | None
-    asked: Ask | None
-
-
 class ConversationEngine:
     """Runs one conversation at a time per NDR. Holds no state between calls; everything is in the database."""
 
@@ -172,6 +147,9 @@ class ConversationEngine:
         desk_contact: str,
         turn_budget_seconds: float,
         tms_timeout_seconds: float,
+        auto_start_hours: int,
+        reminder_minutes: int,
+        desk_minutes: int,
     ) -> None:
         self._sessions = sessions
         self._clock = clock
@@ -180,7 +158,11 @@ class ConversationEngine:
         self._intake = intake
         self._queue = queue
         self._ai = ai
-        self._desk_contact = desk_contact
+        self._auto_start_hours = auto_start_hours
+        self._reminder_minutes = reminder_minutes
+        self._desk_minutes = desk_minutes
+        self._speaker = Speaker(desk_contact)
+        self._opener = Opener(box=box, speaker=self._speaker)
         self._turn_budget_seconds = turn_budget_seconds
         self._tms_timeout_seconds = tms_timeout_seconds
         self._saver = Saver(
@@ -206,7 +188,7 @@ class ConversationEngine:
             )
             if current is not None and current.control == CONTROL_DESK:
                 return Started(current.public_id, [])
-            return self._open_chat(s, loaded.ndr_pk, account_id, loaded.is_open, self._clock.now())
+            return self._opener.open_chat(s, loaded.ndr_pk, account_id, loaded.is_open, self._clock.now())
 
     def handle(self, public_id: str, text: str) -> list[str]:
         """The bot's replies to this one customer message. Usually one, joined from its parts."""
@@ -312,7 +294,7 @@ class ConversationEngine:
         """Send the payment link we could not read when the payment was switched."""
         with self._sessions() as s:
             conv = s.get(Conversation, conversation_id)
-            if not conv.link_owed or not _may_speak(conv):
+            if not conv.link_owed or not may_speak(conv):
                 return
             ndr = s.get(Ndr, conv.ndr_pk)
             account_id, awb = ndr.account_id, ndr.awb
@@ -321,13 +303,13 @@ class ConversationEngine:
             return
         now = self._clock.now()
         with self._sessions.begin() as s:
-            self._lock_conversation(s, conversation_id)
+            lock_chat(s, conversation_id)
             conv = s.get(Conversation, conversation_id)
             ndr = s.get(Ndr, conv.ndr_pk)
-            if not conv.link_owed or not _may_speak(conv):
+            if not conv.link_owed or not may_speak(conv):
                 return
             if not self._opted_out(s, ndr):
-                self._say(
+                self._speaker.say(
                     s,
                     conv,
                     brand=ndr.brand,
@@ -337,59 +319,6 @@ class ConversationEngine:
                     now=now,
                 )
             conv.link_owed = False
-
-    # Starting a chat
-
-    def _open_chat(self, s: Session, ndr_pk: int, account_id: int, is_open: bool, now: datetime) -> Started:
-        """Replace the current chat, if any, and open a new one with its first message."""
-        ndr = s.get(Ndr, ndr_pk)
-        for old in s.scalars(
-            select(Conversation).where(Conversation.ndr_pk == ndr_pk, Conversation.replaced_at.is_(None))
-        ):
-            old.replaced_at = now
-        s.flush()
-        opted_out = is_opted_out(s, account_id, phone_hash(self._box, ndr.customer_phone))
-        closed = not opted_out and (not is_open or self._arranged(s, ndr_pk))
-        opening = _opening_for(ndr.reason_code, opted_out=opted_out, closed=closed)
-        language = _first_language(ndr.preferred_language, ndr.city)
-        conv = Conversation(
-            public_id=secrets.token_urlsafe(24),
-            ai_session_id=secrets.token_urlsafe(24),
-            ndr_pk=ndr_pk,
-            step=opening.step.value,
-            language=language.value,
-            control=CONTROL_BOT,
-            request=RescueRequest().model_dump(mode="json"),
-            asked_for=opening.asked.value if opening.asked else None,
-            unclear_count=0,
-            outcome=opening.outcome.value if opening.outcome else None,
-            desk_replied=False,
-            link_owed=False,
-            shipment_read_at=now,
-            started_at=now,
-            closed_at=now if closed else None,
-        )
-        s.add(conv)
-        s.flush()
-        record(s, ndr_pk, CONVERSATION_STARTED, ndr.reason_code, BOT, now)
-        if closed:
-            record(s, ndr_pk, CONVERSATION_CLOSED, Outcome.ALREADY_ARRANGED.value, BOT, now)
-        replies = (Reply(opening.key),) if opening.key else ()
-        text = self._say(s, conv, brand=ndr.brand, language=language, reply_to=None, replies=replies, now=now)
-        return Started(conv.public_id, [] if text is None else [text])
-
-    def _arranged(self, s: Session, ndr_pk: int) -> bool:
-        """True if a re-attempt or a return was asked for and has not been refused."""
-        found = s.scalar(
-            select(TmsWrite.id)
-            .where(
-                TmsWrite.ndr_pk == ndr_pk,
-                TmsWrite.action.in_(ARRANGEMENTS),
-                TmsWrite.status != WriteStatus.REJECTED.value,
-            )
-            .limit(1)
-        )
-        return found is not None
 
     # Saving a customer message
 
@@ -412,7 +341,7 @@ class ConversationEngine:
             if read_signal(text) is Signal.STOP:
                 self._opt_out(s, conv, ndr, message, now)
                 return _Intake(conv.id, message.id, ndr.id, stopped=True)
-            if not _may_speak(conv):
+            if not may_speak(conv):
                 message.handled_at = now
                 return None
             return _Intake(conv.id, message.id, ndr.id, stopped=False)
@@ -423,8 +352,8 @@ class ConversationEngine:
     def _opt_out(self, s: Session, conv: Conversation, ndr: Ndr, message: Message, now: datetime) -> None:
         """Save the opt-out, end the chat and confirm it once, inside the caller's transaction."""
         self._mark_opted_out(s, conv, ndr, now)
-        if _may_speak(conv):
-            self._say(
+        if may_speak(conv):
+            self._speaker.say(
                 s,
                 conv,
                 brand=ndr.brand,
@@ -541,7 +470,7 @@ class ConversationEngine:
                 address_line1=ndr.address_line1,
                 ai_session_id=conv.ai_session_id,
                 shipment_read_at=conv.shipment_read_at,
-                state=_state_of(conv),
+                state=state_of(conv),
                 language=Language(conv.language),
                 text=message.text,
                 customer_count=count or 0,
@@ -638,7 +567,7 @@ class ConversationEngine:
         """
         now = self._clock.now()
         with self._sessions.begin() as s:
-            self._lock_conversation(s, snap.conversation_id)
+            lock_chat(s, snap.conversation_id)
             conv = s.get(Conversation, snap.conversation_id)
             message = s.get(Message, snap.message_id)
             ndr = s.get(Ndr, snap.ndr_pk)
@@ -652,7 +581,7 @@ class ConversationEngine:
                 self._mark_opted_out(s, conv, ndr, now)
                 message.handled_at = now
                 return False
-            if not _may_speak(conv):
+            if not may_speak(conv):
                 message.handled_at = now
                 return False
             self._apply(s, conv, ndr, message, snap, answer, now)
@@ -713,7 +642,7 @@ class ConversationEngine:
             conv.closed_at = conv.closed_at or now
         else:
             conv.closed_at = None
-        self._say(
+        self._speaker.say(
             s,
             conv,
             brand=ndr.brand,
@@ -795,18 +724,18 @@ class ConversationEngine:
         """
         now = self._clock.now()
         with self._sessions.begin() as s:
-            self._lock_conversation(s, conversation_id)
+            lock_chat(s, conversation_id)
             conv = s.get(Conversation, conversation_id)
             if conv.step != Step.SAVING.value or conv.confirmed_by != agreement.confirmed_by:
                 return
             ndr = s.get(Ndr, conv.ndr_pk)
-            before = _state_of(conv)
+            before = state_of(conv)
             decision = report(before, results, payment_link=link, now=now)
             if decision.state.step is Step.OPTED_OUT or self._opted_out(s, ndr):
                 self._mark_opted_out(s, conv, ndr, now)
                 return
             final = is_final(results)
-            if not _may_speak(conv):
+            if not may_speak(conv):
                 if not final:
                     return
                 # A person has taken over: the result is saved and the chat is closed, without a word.
@@ -820,46 +749,7 @@ class ConversationEngine:
                 s, conv, ndr, before, decision, language=language, understanding=None, reply_to=reply_to, now=now
             )
 
-    def _lock_conversation(self, s: Session, conversation_id: int) -> None:
-        s.execute(update(Conversation).where(Conversation.id == conversation_id).values(id=Conversation.id))
-
     # Replies
-
-    def _say(
-        self,
-        s: Session,
-        conv: Conversation,
-        *,
-        brand: str,
-        language: Language,
-        reply_to: int | None,
-        replies: Sequence[Reply],
-        now: datetime,
-    ) -> str | None:
-        """The one place that writes a bot message. Its text is the replies in one language, joined by new lines.
-
-        Must run inside the transaction that checked the opt-outs and who is in control.
-        """
-        if not replies:
-            return None
-        base: dict[str, object] = {
-            "brand": brand,
-            "desk_contact": self._desk_contact,
-            "last_day": last_day(now),
-        }
-        texts = [render(language, reply.key, **(base | reply.values)) for reply in replies]
-        text = "\n".join(texts)
-        s.add(
-            Message(
-                conversation_id=conv.id,
-                sender=BOT,
-                text=text,
-                template=",".join(reply.key.value for reply in replies),
-                reply_to=reply_to,
-                created_at=now,
-            )
-        )
-        return text
 
     def _replies_to(self, message_id: int) -> list[str]:
         with self._sessions() as s:
@@ -897,11 +787,6 @@ def _opt_out_unsent() -> ColumnElement[bool]:
 
 def _switched_to_prepaid(results: Sequence[SaveResult]) -> bool:
     return any(result.action is WriteAction.PREPAID and result.status is WriteStatus.CONFIRMED for result in results)
-
-
-def _may_speak(conv: Conversation) -> bool:
-    """False once a person has taken over, or a newer chat has replaced this one."""
-    return conv.control == CONTROL_BOT and conv.replaced_at is None
 
 
 def _hand_over(state: State, reason: str) -> Decision:
@@ -945,34 +830,6 @@ def _asked(state: State) -> str:
     if state.asked_for in (Ask.DAY, Ask.SLOT) or request.day is not None:
         return "the date and slot"
     return "nothing yet"
-
-
-def _state_of(conv: Conversation) -> State:
-    return State(
-        step=Step(conv.step),
-        request=RescueRequest.model_validate(conv.request),
-        asked_for=Ask(conv.asked_for) if conv.asked_for else None,
-        unclear_count=conv.unclear_count,
-        outcome=Outcome(conv.outcome) if conv.outcome else None,
-        desk_replied=conv.desk_replied,
-    )
-
-
-def _first_language(preferred: str | None, city: str | None) -> Language:
-    """The customer's language if we speak it. Otherwise Tamil for Chennai and Coimbatore, English elsewhere."""
-    for language in Language:
-        if language.value == preferred:
-            return language
-    return Language.TA if city in TAMIL_CITIES else Language.EN
-
-
-def _opening_for(reason: str, *, opted_out: bool, closed: bool) -> _Opening:
-    if opted_out:
-        return _Opening(Step.OPTED_OUT, None, None, None)
-    if closed:
-        return _Opening(Step.CLOSED, Outcome.ALREADY_ARRANGED, ReplyKey.ALREADY_ARRANGED, None)
-    asked = Ask.LINE1 if reason == "ADDRESS_ISSUE" else None
-    return _Opening(Step.WAITING, None, OPENINGS.get(reason, ReplyKey.OPENING_OTHER), asked)
 
 
 def _answer_events(

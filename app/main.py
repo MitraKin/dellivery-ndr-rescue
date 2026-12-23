@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from app.agent.engine import ConversationEngine
-from app.api import chat, cron, webhooks
+from app.api import chat, console, cron, webhooks
 from app.api import eval as eval_hooks
 from app.clock import Clock, SystemClock
 from app.config import Settings
@@ -102,6 +102,9 @@ def create_app(
         desk_contact=settings.desk_contact,
         turn_budget_seconds=settings.turn_budget_seconds,
         tms_timeout_seconds=settings.tms_timeout_seconds,
+        auto_start_hours=settings.auto_start_hours,
+        reminder_minutes=settings.reminder_minutes,
+        desk_minutes=settings.desk_minutes,
     )
 
     @asynccontextmanager
@@ -124,5 +127,6 @@ def create_app(
     app.include_router(cron.router)
     app.include_router(eval_hooks.router)
     app.include_router(chat.router)
+    app.include_router(console.router)
     app.mount("/static", StaticFiles(directory=Path(__file__).parent / "web" / "static"))
     return app

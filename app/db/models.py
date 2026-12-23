@@ -91,6 +91,8 @@ class Ndr(Base):
     city: Mapped[str | None] = mapped_column(String(200), nullable=True)
     pincode: Mapped[str | None] = mapped_column(String(20), nullable=True)
     received_at: Mapped[datetime] = mapped_column(UtcDateTime)
+    # Set once a chat was started by itself, or we decided not to start one, so it is looked at only once.
+    outreach_done_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
 
 
 class TmsWrite(Base):
@@ -170,6 +172,9 @@ class Conversation(Base):
     started_at: Mapped[datetime] = mapped_column(UtcDateTime)
     closed_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
     replaced_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    # A silent customer gets one reminder, and after that the chat is marked for the desk.
+    reminded_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    no_reply_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
 
 
 class Message(Base):
