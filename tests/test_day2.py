@@ -979,6 +979,63 @@ class TestAddressReader:
         assert read_address(f"{lead_in} B-17, Green Park Extension, 560038").line1 == "B-17, Green Park Extension"
 
     @pytest.mark.parametrize(
+        "introduction",
+        [
+            "My new address is",
+            "My updated address:",
+            "Correct address is",
+            "Please deliver to",
+            "Naya pata:",
+            "Mera sahi address hai",
+            "मेरा सही पता है",
+            "पता:",
+            "என் புதிய முகவரி",
+            "முகவரி:",
+        ],
+    )
+    def test_an_introduction_never_reaches_the_tms(self, introduction):
+        """In a real chat, 'My new address is B-17' was saved whole. One rule must cover these, not a longer list."""
+        for line1 in ("B-17, Green Park Extension", "House No: 14, 2nd Cross", "Shanti Apartments, Flat 302"):
+            found = read_address(f"{introduction} {line1}, near SBI ATM, pincode 560038")
+            assert (found.line1, found.landmark, found.pincode) == (line1, "SBI ATM", "560038")
+            assert read_address(f"{introduction} {line1}", Ask.LINE1).line1 == line1
+
+    @pytest.mark.parametrize(
+        "line1",
+        [
+            "New Colony 5, MG Road",
+            "Old No 12, New No 14, Gandhi Street",
+            "Patanjali Nagar 14, Lane 2",
+            "Plot 9, Next to Water Tank",
+            "Flat 4, Shop at Corner",
+            "मकान नंबर 14, गांधी नगर",
+            "வீட்டு எண் 14, காந்தி தெரு",
+        ],
+    )
+    def test_no_part_of_the_address_is_taken_for_an_introduction(self, line1):
+        """Losing part of an address is worse than keeping a few extra words."""
+        for introduction in ("", "My new address is "):
+            assert read_address(f"{introduction}{line1}, near SBI ATM, pincode 560038").line1 == line1
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "My new address is near SBI ATM, B-17, Green Park Extension, 560038",
+            "Mera naya address SBI ATM ke paas, B-17, Green Park Extension, 560038",
+            "B-17, Green Park Extension, landmark is SBI ATM, 560038",
+            "B-17, Green Park Extension, landmark: SBI ATM, 560038",
+        ],
+    )
+    def test_an_introduction_is_not_part_of_the_landmark(self, text):
+        found = read_address(text)
+        assert (found.line1, found.landmark, found.pincode) == ("B-17, Green Park Extension", "SBI ATM", "560038")
+
+    def test_a_day_inside_the_introduction_is_kept(self):
+        found = read_address("Please deliver tomorrow evening to B-17, Green Park Extension, near SBI ATM, 560038")
+        assert (found.line1, found.landmark) == ("B-17, Green Park Extension", "SBI ATM")
+        assert "tomorrow evening" in found.rest
+
+    @pytest.mark.parametrize(
         "line1",
         [
             "Shanti Apartments, Flat 302, Sector 21",
@@ -2387,6 +2444,14 @@ class TestSaving:
         assert asked.bookings == ["2026-12-23 evening"]
         assert (asked.keys, asked.step, asked.row.outcome) == (["saved_booking"], Step.CLOSED, "booked")
         assert "Wednesday, 23 December" in reply
+
+    def test_an_address_with_a_day_in_its_introduction(self, chat):
+        """The courier's label shows line1, so it must hold the address only, and the day must not get lost."""
+        reply = chat.say("Please deliver tomorrow evening to B-17, Green Park Extension, near SBI ATM, pincode 400021")
+        assert "deliver tomorrow" not in reply
+        chat.say("yes")
+        assert chat.shipment["address"] == SAVED_ADDRESS
+        assert chat.bookings == ["2026-12-23 evening"]
 
     def test_an_address_then_a_slot(self, chat):
         chat.say(NEW_ADDRESS)

@@ -3,6 +3,7 @@
 The reader never guesses. A part it can't read is left as None, and the customer is asked again.
 Digits are turned into ASCII first, because the TMS needs ASCII digits. A message is cut into
 clauses at commas, new lines and sentence ends, so that a day or a request is not read as address.
+An introduction such as 'My new address is' is cut from the first clause of an address only.
 """
 
 import re
@@ -78,12 +79,13 @@ PINCODE_WORD = re.compile(
 ABBREVIATIONS = frozenset(
     {"st", "dr", "no", "rd", "mr", "mrs", "ms", "shri", "smt", "ltd", "nr", "opp", "flr", "blk", "lt", "col"}
 )
-LEAD_IN = re.compile(
-    r"^(?:(?:my address is|mera naya (?:address|pata) hai|new address:|full address:|address:|address galat hai"
-    r"|it is|मेरा नया पता है|என் முகவரி)\s*)+",
-    re.IGNORECASE,
+# An introduction ends at its last linking word: 'My new address is', 'Naya pata:', 'Please deliver to'.
+LINKING_WORDS = frozenset(plain(word) for word in ("address", "pata", "पता", "पते", "is", "hai", "है", "as", "to", "at"))
+TAMIL_ADDRESS = plain("முகவரி")  # compared at the start of a word, because Tamil words take endings
+WORD = re.compile(r"[^\s:\-]+")
+LANDMARK_AFTER_WORD = re.compile(
+    r"\b(?:near|nearby|opposite|landmark(?:\s+(?:is|hai)\b)?)(?:\s*:\s*|\s+)(.+)$", re.IGNORECASE
 )
-LANDMARK_AFTER_WORD = re.compile(r"\b(?:near|nearby|landmark|opposite)\s+(.+)$", re.IGNORECASE)
 LANDMARK_BEFORE_WORD = re.compile(r"^(.*?)\s*(?:ke paas|के पास|அருகில்)$", re.IGNORECASE)
 # A house code: B-17 or c-402 with a dash, b17 without a space, or B 17 with a capital letter and a space.
 # A letter after a word character or a slash is not a house code, so "Rs500" and "/v1/rto" are left out.
@@ -206,12 +208,18 @@ def _read_line1(text: str, ascii_text: str) -> AddressParts:
 
 def _read_landmark(text: str, ascii_text: str) -> AddressParts:
     """We asked for a landmark: take the clause with 'near', 'landmark' or 'ke paas', or else the whole reply."""
-    for clause in _clauses(ascii_text):
-        name, remainder = _take_landmark(_strip_lead_in(ascii_text[clause.start : clause.end]))
+    clauses = _clauses(ascii_text)
+    if clauses:
+        first = _without_introduction(ascii_text, clauses[0])
+        # 'SBI ATM hai' ends in a linking word but introduces nothing, so it is not cut away.
+        if ascii_text[first.start : first.end].strip(" ."):
+            clauses[0] = first
+    for clause in clauses:
+        name, remainder = _take_landmark(ascii_text[clause.start : clause.end].strip(" ,."))
         if name is not None:
             rest = _join(ascii_text[: clause.start], remainder, ascii_text[clause.end :])
             return AddressParts(landmark=name, rest=rest)
-    whole = _strip_lead_in(ascii_text)
+    whole = ascii_text[clauses[0].start if clauses else 0 :].strip(" ,.")
     if _short_enough(whole):
         return AddressParts(landmark=whole)
     return AddressParts(rest=text)
@@ -235,6 +243,7 @@ def _read_span(text: str, limit: int) -> _Span | None:
     first = _with_building_before(text, clauses, strong[0])
     last_sentence = clauses[strong[-1]].sentence
     picked = [clause for clause in clauses[first:] if clause.sentence <= last_sentence]
+    picked[0] = _without_introduction(text, picked[0])
     return _Span(picked[0].start, picked[-1].end, picked)
 
 
@@ -254,12 +263,36 @@ def _has_address_word(piece: str) -> bool:
     return any(token.startswith(stem) for token in plain(piece).split() for stem in ADDRESS_STEMS)
 
 
+def _without_introduction(text: str, clause: _Clause) -> _Clause:
+    """Starts a clause after its introduction. Only for the first clause of an address, because cutting a
+    later one could lose part of the address. Words from a house number or 'near' onwards are never cut."""
+    piece = text[clause.start : clause.end]
+    found = (pattern.search(piece) for pattern in (re.compile(r"\d"), HOUSE_CODE, LANDMARK_AFTER_WORD))
+    stop = min((match.start() for match in found if match), default=len(piece))
+    words = list(WORD.finditer(piece))
+    names = [plain(word.group()) for word in words]
+    ends = [word.end() for index, word in enumerate(words) if word.end() <= stop and _is_linking(names, index)]
+    if not ends:
+        return clause
+    return clause._replace(start=clause.end - len(piece[ends[-1] :].lstrip(" :-")))
+
+
+def _is_linking(words: list[str], index: int) -> bool:
+    """True if this word can end an introduction. 'Next to' and 'At Post' are parts of an address."""
+    word = words[index]
+    if word == "to" and index > 0 and words[index - 1] in ("next", "close"):
+        return False
+    if word == "at" and words[index + 1 : index + 2] == ["post"]:
+        return False
+    return word in LINKING_WORDS or word.startswith(TAMIL_ADDRESS)
+
+
 def _address_parts(text: str, clauses: list[_Clause]) -> tuple[str | None, str | None]:
     """Splits the address clauses into line1 and landmark. The landmark's clause is taken out of line1."""
     landmark: str | None = None
     kept: list[str] = []
     for clause in clauses:
-        name, remainder = _take_landmark(_strip_lead_in(text[clause.start : clause.end]))
+        name, remainder = _take_landmark(text[clause.start : clause.end].strip(" ,."))
         landmark = landmark or name
         kept.append(remainder)
     return _clean_line1(", ".join(part for part in kept if part)), landmark
@@ -331,11 +364,6 @@ def _is_request_or_no_answer(ascii_text: str) -> bool:
     if any(token.startswith(stem) for token in tokens for stem in REQUEST_STEMS):
         return True
     return plain(ascii_text.strip(" .!?")) in NO_ANSWER
-
-
-def _strip_lead_in(text: str) -> str:
-    """Removes words such as 'It is' or 'New address:' that come before the address."""
-    return LEAD_IN.sub("", text.strip()).strip(" ,.")
 
 
 def _short_enough(text: str) -> bool:
