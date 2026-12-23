@@ -1,0 +1,3 @@
+{% for bubble in bubbles %}
+<li class="{{ 'mine' if bubble.mine else 'theirs' }}"><p>{{ bubble.body }}</p><time>{{ bubble.time }}</time></li>
+{% endfor %}

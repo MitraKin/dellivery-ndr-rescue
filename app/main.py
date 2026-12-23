@@ -3,9 +3,11 @@
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from app.agent.engine import ConversationEngine
 from app.api import chat, cron, webhooks
@@ -122,4 +124,5 @@ def create_app(
     app.include_router(cron.router)
     app.include_router(eval_hooks.router)
     app.include_router(chat.router)
+    app.mount("/static", StaticFiles(directory=Path(__file__).parent / "web" / "static"))
     return app

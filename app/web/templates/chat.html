@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <meta name="htmx-config" content='{"includeIndicatorStyles": false, "allowEval": false}'>
+  <title>{{ brand }} delivery chat</title>
+  <link rel="stylesheet" href="/static/chat.css">
+  <script src="/static/htmx.min.js" defer></script>
+  <script src="/static/chat.js" defer></script>
+</head>
+<body>
+  <header>{{ brand }} delivery</header>
+  <main id="log">
+    {# A poll is dropped while a message is being sent, so that message never shows twice. #}
+    <ol id="messages" class="bubbles" hx-get="/chat/{{ public_id }}/messages" hx-trigger="every 3s" hx-sync="#send:drop">
+      {% include "messages.html" %}
+    </ol>
+    <ol id="pending" class="bubbles" hidden>
+      <li class="mine"><p id="pending-text"></p></li>
+      <li class="theirs typing" role="status"><p>typing...</p></li>
+    </ol>
+    <div id="latest"></div>
+  </main>
+  <form id="send" method="post" action="/chat/{{ public_id }}/messages" hx-post="/chat/{{ public_id }}/messages"
+        hx-target="#messages" hx-sync="this:replace" hx-disabled-elt="find button">
+    <input type="text" name="text" aria-label="Message" placeholder="Type a message" autocomplete="off" required>
+    <button type="submit">Send</button>
+  </form>
+</body>
+</html>
