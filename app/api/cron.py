@@ -1,4 +1,5 @@
-"""Scheduled work: finish the writes that are due, settle the chats waiting for them, then load new NDRs.
+"""Scheduled work: finish the writes that are due, settle the chats waiting for them, follow up silent
+customers, then load new NDRs.
 
 Called every few minutes by an outside scheduler. Each call is short and safe to run twice.
 """
@@ -11,7 +12,10 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import State
 
 router = APIRouter()
+FOLLOW_UP_DEADLINE = timedelta(seconds=15)
 SYNC_DEADLINE = timedelta(seconds=60)
+# Vercel stops a request after 300 seconds, so no part starts new work once the tick has run this long.
+TICK_DEADLINE = timedelta(seconds=240)
 
 
 @router.post("/api/cron/tick")
@@ -30,8 +34,9 @@ def _bearer_matches(header: str | None, secret: str) -> bool:
 
 
 def _tick(state: State) -> dict[str, int]:
+    end = state.clock.now() + TICK_DEADLINE
     writes_finished = state.write_queue.process_due()
     state.engine.settle()
-    deadline = state.clock.now() + SYNC_DEADLINE
-    result = state.intake.sync(state.account_id(), deadline=deadline)
+    state.engine.follow_up(min(state.clock.now() + FOLLOW_UP_DEADLINE, end))
+    result = state.intake.sync(state.account_id(), deadline=min(state.clock.now() + SYNC_DEADLINE, end))
     return {"writes_finished": writes_finished, "ndrs_created": result.created}

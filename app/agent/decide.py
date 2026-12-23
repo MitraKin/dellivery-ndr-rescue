@@ -152,6 +152,22 @@ def report(state: State, results: Sequence[SaveResult], *, payment_link: str | N
     )
 
 
+def remind(state: State, now: datetime) -> Decision:
+    """What the one reminder to a silent customer says. They have said nothing new, so nothing is saved."""
+    if state.step is Step.WAITING:
+        lead: tuple[Reply, ...] = (Reply(ReplyKey.WHAT_I_CAN_DO),)
+    elif state.step is Step.COLLECTING:
+        # No question is open after a "no", and we don't ask again for a yes to what they refused.
+        lead = (Reply(ReplyKey.ASK_CHANGE),) if state.asked_for is None else _next(state.request, now)[1]
+    elif state.step is Step.CONFIRMING:
+        # Time has passed, so the state takes the request we are about to repeat. A yes is to that one.
+        req, lead, asked, step = _next(state.request, now)
+        state = replace(state, request=req, asked_for=asked, step=step)
+    else:
+        return Decision(state)
+    return Decision(state, (Reply(ReplyKey.REMINDER), *lead))
+
+
 # Rules that come before any reading is looked at.
 
 

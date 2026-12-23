@@ -32,6 +32,7 @@ from app.agent.chats import (
 from app.agent.decide import Decision, Reading, Reply, SaveResult, decide, report
 from app.agent.opening import Opener, Started
 from app.agent.optouts import add_opt_out, is_opted_out, phone_hash
+from app.agent.outreach import FollowUps, Outreach
 from app.agent.readers import Signal, read_days, read_language, read_signal, read_slots
 from app.agent.replies import ReplyKey
 from app.agent.saving import Agreement, Saver, agreed_writes, is_final
@@ -163,6 +164,14 @@ class ConversationEngine:
         self._desk_minutes = desk_minutes
         self._speaker = Speaker(desk_contact)
         self._opener = Opener(box=box, speaker=self._speaker)
+        self._outreach = Outreach(
+            sessions=sessions,
+            clock=clock,
+            box=box,
+            speaker=self._speaker,
+            reminder_minutes=self._reminder_minutes,
+            desk_minutes=self._desk_minutes,
+        )
         self._turn_budget_seconds = turn_budget_seconds
         self._tms_timeout_seconds = tms_timeout_seconds
         self._saver = Saver(
@@ -230,6 +239,10 @@ class ConversationEngine:
                 # Only the type: the message or traceback could hold customer data.
                 _log.error("Conversation %d could not be settled: %s", conversation_id, type(error).__name__)
         return handled
+
+    def follow_up(self, deadline: datetime) -> FollowUps:
+        """Scheduled work: remind silent customers once, then mark their chats for the desk."""
+        return self._outreach.follow_up(deadline)
 
     # Scheduled work
 
@@ -331,6 +344,7 @@ class ConversationEngine:
             if locked.rowcount != 1:
                 raise ConversationNotFound("No conversation has this public id")
             conv = s.scalars(select(Conversation).where(Conversation.public_id == public_id)).one()
+            conv.no_reply_at = None  # they answered after all
             message = Message(conversation_id=conv.id, sender=CUSTOMER, text=text, created_at=now)
             s.add(message)
             s.flush()
