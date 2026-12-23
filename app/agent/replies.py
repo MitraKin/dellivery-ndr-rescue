@@ -1,8 +1,14 @@
 """Every sentence the customer can read. Templates are in app/agent/templates/, one TOML file per language."""
 
+import re
+import tomllib
+from dataclasses import dataclass
+from datetime import date
 from enum import StrEnum
+from pathlib import Path
 
 from app.agent.types import Language
+from app.tms.writes import Slot
 
 
 class ReplyKey(StrEnum):
@@ -58,6 +64,123 @@ class ReplyKey(StrEnum):
     THANKS = "thanks"
 
 
+@dataclass(frozen=True)
+class Names:
+    """Day, month and slot names in one language. Kept here so the server's language settings never matter."""
+
+    weekdays: tuple[str, ...]  # Monday first, as date.weekday() counts
+    months: tuple[str, ...]  # January first
+    slots: dict[Slot, str]
+
+
+_ENGLISH_DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_ENGLISH_MONTHS = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+_NAMES: dict[Language, Names] = {
+    Language.EN: Names(
+        _ENGLISH_DAYS,
+        _ENGLISH_MONTHS,
+        {Slot.MORNING: "morning", Slot.AFTERNOON: "afternoon", Slot.EVENING: "evening"},
+    ),
+    Language.HINGLISH: Names(
+        _ENGLISH_DAYS,
+        _ENGLISH_MONTHS,
+        {Slot.MORNING: "subah", Slot.AFTERNOON: "dopahar", Slot.EVENING: "shaam"},
+    ),
+    Language.HI: Names(
+        ("सोमवार", "मंगलवार", "बुधवार", "गुरुवार", "शुक्रवार", "शनिवार", "रविवार"),
+        (
+            "जनवरी",
+            "फ़रवरी",
+            "मार्च",
+            "अप्रैल",
+            "मई",
+            "जून",
+            "जुलाई",
+            "अगस्त",
+            "सितंबर",
+            "अक्टूबर",
+            "नवंबर",
+            "दिसंबर",
+        ),
+        {Slot.MORNING: "सुबह", Slot.AFTERNOON: "दोपहर", Slot.EVENING: "शाम"},
+    ),
+    Language.TA: Names(
+        (
+            "திங்கட்கிழமை",
+            "செவ்வாய்க்கிழமை",
+            "புதன்கிழமை",
+            "வியாழக்கிழமை",
+            "வெள்ளிக்கிழமை",
+            "சனிக்கிழமை",
+            "ஞாயிற்றுக்கிழமை",
+        ),
+        (
+            "ஜனவரி",
+            "பிப்ரவரி",
+            "மார்ச்",
+            "ஏப்ரல்",
+            "மே",
+            "ஜூன்",
+            "ஜூலை",
+            "ஆகஸ்ட்",
+            "செப்டம்பர்",
+            "அக்டோபர்",
+            "நவம்பர்",
+            "டிசம்பர்",
+        ),
+        {Slot.MORNING: "காலை", Slot.AFTERNOON: "மதியம்", Slot.EVENING: "மாலை"},
+    ),
+}
+
+# Read once, when the module is imported. The path comes from this file, not from the working folder.
+_TEMPLATE_DIR = Path(__file__).parent / "templates"
+_TEMPLATES: dict[Language, dict[str, str]] = {
+    language: tomllib.loads((_TEMPLATE_DIR / f"{language.value}.toml").read_text(encoding="utf-8"))
+    for language in Language
+}
+_FIELD = re.compile(r"\{(\w+)\}")
+
+
+def _format_day(day: date, names: Names) -> str:
+    """For example 'Thursday, 24 December', written in the language's own names."""
+    return f"{names.weekdays[day.weekday()]}, {day.day} {names.months[day.month - 1]}"
+
+
+def _as_text(value: object, names: Names) -> str:
+    """Dates and slots are written out in the customer's language. Anything else is inserted as typed."""
+    if isinstance(value, date):
+        return _format_day(value, names)
+    if isinstance(value, Slot):
+        return names.slots[value]
+    return str(value)
+
+
 def render(language: Language, key: ReplyKey, **values: object) -> str:
-    """The text of one reply in one language, with its fields filled in. KeyError if a field is missing."""
-    raise NotImplementedError
+    """The text of one reply in one language, with its fields filled in. KeyError if a field is missing.
+
+    Fields are filled in one pass over the template, so a value that contains braces is inserted as typed.
+    Extra values are ignored. None counts as missing, because it would otherwise be printed as "None".
+    """
+    names = _NAMES[language]
+    template = _TEMPLATES[language][key.value]
+
+    def fill(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if values.get(name) is None:
+            raise KeyError(name)
+        return _as_text(values[name], names)
+
+    return _FIELD.sub(fill, template)
