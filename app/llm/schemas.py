@@ -56,3 +56,28 @@ class Understanding(BaseModel):
     day_of_month: Annotated[int, Field(ge=1, le=31)] | None
     slot: Slot | None
     language: Language
+
+
+TOOL_NAME = "record_reading"
+
+_NULL: dict[str, object] = {"type": "null"}
+
+# The tool the AI must call. Built from the enums above so the schema and the checks cannot drift apart.
+# No minimum or maximum here: strict tools refuse them. Understanding checks day_of_month's range.
+TOOL_SCHEMA: dict[str, object] = {
+    "name": TOOL_NAME,
+    "description": "Record how to read one customer message. Use null when the customer did not say it.",
+    "strict": True,
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "intent": {"type": "string", "enum": [intent.value for intent in Intent]},
+            "day": {"anyOf": [{"type": "string", "enum": [day.value for day in DayWord]}, _NULL]},
+            "day_of_month": {"anyOf": [{"type": "integer"}, _NULL]},
+            "slot": {"anyOf": [{"type": "string", "enum": [slot.value for slot in Slot]}, _NULL]},
+            "language": {"type": "string", "enum": [language.value for language in Language]},
+        },
+        "required": ["intent", "day", "day_of_month", "slot", "language"],
+        "additionalProperties": False,
+    },
+}
