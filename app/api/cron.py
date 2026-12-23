@@ -1,4 +1,4 @@
-"""Scheduled work: finish the writes that are due, then load new NDRs.
+"""Scheduled work: finish the writes that are due, settle the chats waiting for them, then load new NDRs.
 
 Called every few minutes by an outside scheduler. Each call is short and safe to run twice.
 """
@@ -31,6 +31,7 @@ def _bearer_matches(header: str | None, secret: str) -> bool:
 
 def _tick(state: State) -> dict[str, int]:
     writes_finished = state.write_queue.process_due()
+    state.engine.settle()
     deadline = state.clock.now() + SYNC_DEADLINE
     result = state.intake.sync(state.account_id(), deadline=deadline)
     return {"writes_finished": writes_finished, "ndrs_created": result.created}

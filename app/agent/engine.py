@@ -4,23 +4,25 @@ Every database step runs in its own short transaction. The AI and the TMS are on
 and the row lock is always the first statement of a transaction.
 """
 
+import logging
 import secrets
 import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import ColumnElement, and_, func, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.agent.address import read_address
-from app.agent.decide import Decision, Reading, Reply, decide
+from app.agent.decide import Decision, Reading, Reply, SaveResult, decide, report
 from app.agent.optouts import add_opt_out, is_opted_out, phone_hash
 from app.agent.readers import Signal, last_day, read_days, read_language, read_signal, read_slots
 from app.agent.replies import ReplyKey, render
+from app.agent.saving import Agreement, Saver, agreed_writes, is_final
 from app.agent.types import Ask, Language, Outcome, RescueRequest, State, Step
 from app.clock import IST, Clock
-from app.db.models import Conversation, Message, Ndr, TmsWrite
+from app.db.models import Conversation, Message, Ndr, TimelineEvent, TmsWrite
 from app.llm.client import AiClient, AiUnavailable
 from app.llm.masking import KnownDetails, MaskedText, mask
 from app.llm.schemas import Intent, Understanding
@@ -39,6 +41,14 @@ LOAD_MARGIN_SECONDS = 10
 # A turn's lock outlasts its budget, so a worker that dies does not block the chat for ever.
 TURN_MARGIN_SECONDS = 30
 WAIT_SECONDS = 0.5
+# One scheduled run. A chat is not started with less than SETTLE_ROOM left, or the AI would have no time.
+SETTLE_TIME = timedelta(seconds=60)
+SETTLE_ROOM = timedelta(seconds=20)
+# A newer message still has a worker of its own waiting to answer it.
+UNHANDLED_AFTER = timedelta(seconds=60)
+# Older than this, the shipment is read again before we ask for a yes. Each read counts towards the rate limit.
+SHIPMENT_FRESH_FOR = timedelta(minutes=10)
+OPEN_STATUS = "NDR"
 
 CUSTOMER = "customer"
 BOT = "bot"
@@ -58,9 +68,12 @@ OPENINGS = {
 CONVERSATION_STARTED = "CONVERSATION_STARTED"
 MESSAGE_UNDERSTOOD = "MESSAGE_UNDERSTOOD"
 CONFIRMATION_ASKED = "CONFIRMATION_ASKED"
+CUSTOMER_CONFIRMED = "CUSTOMER_CONFIRMED"
 HANDED_TO_DESK = "HANDED_TO_DESK"
 CONVERSATION_CLOSED = "CONVERSATION_CLOSED"
 CUSTOMER_OPTED_OUT = "CUSTOMER_OPTED_OUT"
+
+_log = logging.getLogger(__name__)
 
 
 class NdrNotFound(Exception):
@@ -97,11 +110,13 @@ class _Snapshot:
     message_id: int
     ndr_pk: int
     account_id: int
+    awb: str
     brand: str
     customer_name: str
     customer_phone: str
     address_line1: str | None
     ai_session_id: str
+    shipment_read_at: datetime
     state: State
     language: Language
     text: str
@@ -118,12 +133,17 @@ class _Read:
 
 @dataclass(frozen=True)
 class _Answer:
-    """The decision for one message, the language to reply in, and whether the customer opted out."""
+    """The decision for one message, the language to reply in, and whether the customer opted out.
+
+    `opt_out` is a STOP the AI read, which we confirm. `opted_out_in_tms` is an opt-out the TMS already has,
+    after which we say nothing.
+    """
 
     decision: Decision
     language: Language
     understanding: Understanding | None = None
     opt_out: bool = False
+    opted_out_in_tms: bool = False
 
 
 @dataclass(frozen=True)
@@ -163,6 +183,13 @@ class ConversationEngine:
         self._desk_contact = desk_contact
         self._turn_budget_seconds = turn_budget_seconds
         self._tms_timeout_seconds = tms_timeout_seconds
+        self._saver = Saver(
+            sessions=sessions,
+            clock=clock,
+            client_for=client_for,
+            queue=queue,
+            tms_timeout_seconds=tms_timeout_seconds,
+        )
 
     def start(self, account_id: int, awb: str) -> Started:
         """Open a chat for one NDR, unless a person already controls its current chat."""
@@ -201,8 +228,115 @@ class ConversationEngine:
         return self._replies_to(intake.message_id)
 
     def settle(self) -> int:
-        """Scheduled work: report late TMS results and recover chats that a crash left half-done."""
-        raise NotImplementedError
+        """Scheduled work: report late TMS results, send owed links and answer messages a crash left behind.
+
+        Returns how many chats were handled.
+        """
+        started = self._clock.now()
+        end = started + SETTLE_TIME
+        left_since = started - UNHANDLED_AFTER
+        handled = 0
+        for conversation_id in self._unsettled(left_since):
+            now = self._clock.now()
+            if end - now < SETTLE_ROOM:
+                break
+            deadline = min(now + timedelta(seconds=self._turn_budget_seconds), end)
+            try:
+                if self._settle_chat(conversation_id, deadline, left_since):
+                    handled += 1
+            except Exception as error:  # noqa: BLE001 - one broken chat must not stop the others
+                # Only the type: the message or traceback could hold customer data.
+                _log.error("Conversation %d could not be settled: %s", conversation_id, type(error).__name__)
+        return handled
+
+    # Scheduled work
+
+    def _unsettled(self, left_since: datetime) -> list[int]:
+        """Chats that are saving, owe a payment link, or have an unanswered message or an unsent opt-out."""
+        unanswered = select(Message.conversation_id).where(
+            Message.sender == CUSTOMER, Message.handled_at.is_(None), Message.created_at <= left_since
+        )
+        owes_link = and_(
+            Conversation.link_owed.is_(True),
+            Conversation.control == CONTROL_BOT,
+            Conversation.replaced_at.is_(None),
+        )
+        query = (
+            select(Conversation.id)
+            .where(
+                or_(
+                    Conversation.step == Step.SAVING.value,
+                    owes_link,
+                    Conversation.id.in_(unanswered),
+                    _opt_out_unsent(),
+                )
+            )
+            .order_by(Conversation.id)
+        )
+        with self._sessions() as s:
+            return list(s.scalars(query))
+
+    def _settle_chat(self, conversation_id: int, deadline: datetime, left_since: datetime) -> bool:
+        """Finish what one chat is waiting for. False if another worker has its turn."""
+        until = self._take_turn(conversation_id, give_up=self._clock.now())
+        if until is None:
+            return False
+        try:
+            self._send_missed_opt_out(conversation_id, deadline)
+            # Writes already sent are left to the write queue, which the same tick has just run.
+            self._collect(conversation_id, deadline, resend=False)
+            self._send_owed_link(conversation_id, deadline)
+            with self._sessions() as s:
+                last_left = s.scalar(
+                    select(func.max(Message.id)).where(
+                        Message.conversation_id == conversation_id,
+                        Message.sender == CUSTOMER,
+                        Message.handled_at.is_(None),
+                        Message.created_at <= left_since,
+                    )
+                )
+            if last_left is not None:
+                self._answer_through(conversation_id, last_left, deadline)
+        finally:
+            self._release_turn(conversation_id, until)
+        return True
+
+    def _send_missed_opt_out(self, conversation_id: int, deadline: datetime) -> None:
+        """Tell the TMS about a STOP that a crash cut off after we saved it. The customer gets no message."""
+        with self._sessions() as s:
+            ndr_pk = s.scalar(select(Conversation.ndr_pk).where(Conversation.id == conversation_id, _opt_out_unsent()))
+        if ndr_pk is not None:
+            self._send_opt_out(ndr_pk, deadline)
+
+    def _send_owed_link(self, conversation_id: int, deadline: datetime) -> None:
+        """Send the payment link we could not read when the payment was switched."""
+        with self._sessions() as s:
+            conv = s.get(Conversation, conversation_id)
+            if not conv.link_owed or not _may_speak(conv):
+                return
+            ndr = s.get(Ndr, conv.ndr_pk)
+            account_id, awb = ndr.account_id, ndr.awb
+        link = self._saver.payment_link(account_id, awb, deadline)
+        if link is None:
+            return
+        now = self._clock.now()
+        with self._sessions.begin() as s:
+            self._lock_conversation(s, conversation_id)
+            conv = s.get(Conversation, conversation_id)
+            ndr = s.get(Ndr, conv.ndr_pk)
+            if not conv.link_owed or not _may_speak(conv):
+                return
+            if not self._opted_out(s, ndr):
+                self._say(
+                    s,
+                    conv,
+                    brand=ndr.brand,
+                    language=Language(conv.language),
+                    reply_to=None,
+                    replies=(Reply(ReplyKey.PAYMENT_LINK, {"link": link}),),
+                    now=now,
+                )
+            conv.link_owed = False
 
     # Starting a chat
 
@@ -278,7 +412,7 @@ class ConversationEngine:
             if read_signal(text) is Signal.STOP:
                 self._opt_out(s, conv, ndr, message, now)
                 return _Intake(conv.id, message.id, ndr.id, stopped=True)
-            if conv.control == CONTROL_DESK or conv.replaced_at is not None:
+            if not _may_speak(conv):
                 message.handled_at = now
                 return None
             return _Intake(conv.id, message.id, ndr.id, stopped=False)
@@ -287,12 +421,9 @@ class ConversationEngine:
         return is_opted_out(s, ndr.account_id, phone_hash(self._box, ndr.customer_phone))
 
     def _opt_out(self, s: Session, conv: Conversation, ndr: Ndr, message: Message, now: datetime) -> None:
-        """Save the opt-out and end the chat, inside the caller's transaction."""
-        add_opt_out(s, ndr.account_id, phone_hash(self._box, ndr.customer_phone), now)
-        conv.step = Step.OPTED_OUT.value
-        conv.closed_at = conv.closed_at or now
-        record(s, ndr.id, CUSTOMER_OPTED_OUT, None, CUSTOMER, now)
-        if conv.control == CONTROL_BOT and conv.replaced_at is None:
+        """Save the opt-out, end the chat and confirm it once, inside the caller's transaction."""
+        self._mark_opted_out(s, conv, ndr, now)
+        if _may_speak(conv):
             self._say(
                 s,
                 conv,
@@ -303,6 +434,13 @@ class ConversationEngine:
                 now=now,
             )
         message.handled_at = now
+
+    def _mark_opted_out(self, s: Session, conv: Conversation, ndr: Ndr, now: datetime) -> None:
+        """Put the customer on our list and end the chat, without a message."""
+        add_opt_out(s, ndr.account_id, phone_hash(self._box, ndr.customer_phone), now)
+        conv.step = Step.OPTED_OUT.value
+        conv.closed_at = conv.closed_at or now
+        record(s, ndr.id, CUSTOMER_OPTED_OUT, None, CUSTOMER, now)
 
     def _send_opt_out(self, ndr_pk: int, deadline: datetime) -> None:
         """Send the opt-out to the TMS. A request that has started can run past its deadline, so it ends early.
@@ -368,11 +506,16 @@ class ConversationEngine:
 
     def _answer(self, conversation_id: int, message_id: int, deadline: datetime) -> None:
         snap = self._snapshot(conversation_id, message_id)
-        answer = self._decide_for(snap, deadline)
-        if answer.decision.saves:
-            self._start_saves(answer.decision.saves)
+        if snap.state.step is Step.SAVING:
+            # A result that is final by now is told first, then the new message is answered.
+            self._collect(conversation_id, deadline, resend=True, reply_to=message_id)
+            snap = self._snapshot(conversation_id, message_id)
+        answer = self._look_again(snap, self._decide_for(snap, deadline), deadline)
         if self._save_answer(snap, answer):
             self._send_opt_out(snap.ndr_pk, deadline)
+        elif answer.decision.saves:
+            # The yes is committed by now. If something stopped it, the chat is not saving and nothing is sent.
+            self._collect(conversation_id, deadline, resend=True, announce=True)
 
     def _snapshot(self, conversation_id: int, message_id: int) -> _Snapshot:
         with self._sessions() as s:
@@ -391,11 +534,13 @@ class ConversationEngine:
                 message_id=message.id,
                 ndr_pk=ndr.id,
                 account_id=ndr.account_id,
+                awb=ndr.awb,
                 brand=ndr.brand,
                 customer_name=ndr.customer_name,
                 customer_phone=ndr.customer_phone,
                 address_line1=ndr.address_line1,
                 ai_session_id=conv.ai_session_id,
+                shipment_read_at=conv.shipment_read_at,
                 state=_state_of(conv),
                 language=Language(conv.language),
                 text=message.text,
@@ -465,6 +610,27 @@ class ConversationEngine:
         except AiUnavailable:
             return None
 
+    def _look_again(self, snap: _Snapshot, answer: _Answer, deadline: datetime) -> _Answer:
+        """Before we ask for a yes or save one, check that a shipment we read a while ago can still be changed."""
+        asks = any(reply.key is ReplyKey.CONFIRM_QUESTION for reply in answer.decision.replies)
+        if not (asks or answer.decision.saves) or self._clock.now() - snap.shipment_read_at <= SHIPMENT_FRESH_FOR:
+            return answer
+        shipment = self._saver.read_shipment(snap.account_id, snap.awb, deadline)
+        if shipment is None:
+            return answer
+        with self._sessions.begin() as s:
+            s.execute(
+                update(Conversation)
+                .where(Conversation.id == snap.conversation_id)
+                .values(shipment_read_at=self._clock.now())
+            )
+        if shipment.opted_out:
+            return replace(answer, opted_out_in_tms=True)
+        if shipment.status != OPEN_STATUS:
+            closed = _hand_over(answer.decision.state, "the shipment is no longer open")
+            return replace(answer, decision=closed)
+        return answer
+
     def _save_answer(self, snap: _Snapshot, answer: _Answer) -> bool:
         """Save the reply in one transaction, after looking again at the opt-outs, the control and any replacement.
 
@@ -482,7 +648,11 @@ class ConversationEngine:
             if answer.opt_out:
                 self._opt_out(s, conv, ndr, message, now)
                 return True
-            if conv.control == CONTROL_DESK or conv.replaced_at is not None:
+            if answer.opted_out_in_tms:
+                self._mark_opted_out(s, conv, ndr, now)
+                message.handled_at = now
+                return False
+            if not _may_speak(conv):
                 message.handled_at = now
                 return False
             self._apply(s, conv, ndr, message, snap, answer, now)
@@ -498,15 +668,47 @@ class ConversationEngine:
         answer: _Answer,
         now: datetime,
     ) -> None:
+        """Store what one message led to. Runs inside the caller's transaction."""
+        self._store(
+            s,
+            conv,
+            ndr,
+            snap.state,
+            answer.decision,
+            language=answer.language,
+            understanding=answer.understanding,
+            reply_to=message.id,
+            now=now,
+        )
+        message.handled_at = now
+        if answer.decision.saves:
+            conv.confirmed_by = message.id
+            booking = WriteAction.REATTEMPT in answer.decision.saves
+            detail = _confirmation_detail(answer.decision.state.request) if booking else None
+            record(s, ndr.id, CUSTOMER_CONFIRMED, detail, CUSTOMER, now)
+
+    def _store(
+        self,
+        s: Session,
+        conv: Conversation,
+        ndr: Ndr,
+        before: State,
+        decision: Decision,
+        *,
+        language: Language,
+        understanding: Understanding | None,
+        reply_to: int,
+        now: datetime,
+    ) -> None:
         """Store the new state, the bot's reply and the timeline events. Runs inside the caller's transaction."""
-        after = answer.decision.state
+        after = decision.state
         conv.step = after.step.value
         conv.request = after.request.model_dump(mode="json")
         conv.asked_for = after.asked_for.value if after.asked_for else None
         conv.unclear_count = after.unclear_count
         conv.outcome = after.outcome.value if after.outcome else None
         conv.desk_replied = after.desk_replied
-        conv.language = answer.language.value
+        conv.language = language.value
         if after.step is Step.CLOSED:
             conv.closed_at = conv.closed_at or now
         else:
@@ -515,18 +717,108 @@ class ConversationEngine:
             s,
             conv,
             brand=ndr.brand,
-            language=answer.language,
-            reply_to=message.id,
-            replies=answer.decision.replies,
+            language=language,
+            reply_to=reply_to,
+            replies=decision.replies,
             now=now,
         )
-        message.handled_at = now
-        for event, detail in _answer_events(snap.state, answer.understanding, answer.decision):
+        for event, detail in _answer_events(before, understanding, decision):
             record(s, ndr.id, event, detail, BOT, now)
 
-    def _start_saves(self, saves: Sequence[WriteAction]) -> None:
-        """Feature 9: save the agreed writes and wait for the TMS. Until then a yes cannot be handled."""
-        raise NotImplementedError
+    # Saving to the TMS
+
+    def _collect(
+        self,
+        conversation_id: int,
+        deadline: datetime,
+        *,
+        resend: bool,
+        announce: bool = False,
+        reply_to: int | None = None,
+    ) -> None:
+        """If the chat is saving, make the writes and tell the customer the result once it is final.
+
+        `announce` also tells them that we are still saving, which is said once, right after their yes.
+        """
+        agreement = self._agreement(conversation_id)
+        if agreement is None:
+            return
+        results = self._saver.write(agreement, deadline, resend=resend, stopped=lambda: self._stopped(agreement.ndr_pk))
+        link = None
+        # The link is only read once it can be sent, because every request counts towards the rate limit.
+        if is_final(results) and _switched_to_prepaid(results):
+            link = self._saver.payment_link(agreement.account_id, agreement.awb, deadline)
+        self._report_results(
+            conversation_id,
+            agreement,
+            results,
+            link,
+            announce=announce,
+            reply_to=reply_to or agreement.confirmed_by,
+        )
+
+    def _agreement(self, conversation_id: int) -> Agreement | None:
+        """What a saving chat agreed to, or None if the chat is not saving."""
+        with self._sessions() as s:
+            conv = s.get(Conversation, conversation_id)
+            if conv.step != Step.SAVING.value:
+                return None
+            ndr = s.get(Ndr, conv.ndr_pk)
+            yes = s.get_one(Message, conv.confirmed_by)
+            return Agreement(
+                ndr_pk=ndr.id,
+                account_id=ndr.account_id,
+                awb=ndr.awb,
+                request=RescueRequest.model_validate(conv.request),
+                confirmed_by=yes.id,
+                confirmed_at=yes.created_at,
+            )
+
+    def _stopped(self, ndr_pk: int) -> bool:
+        """True once the customer has opted out, after which no further write is made."""
+        with self._sessions() as s:
+            return self._opted_out(s, s.get(Ndr, ndr_pk))
+
+    def _report_results(
+        self,
+        conversation_id: int,
+        agreement: Agreement,
+        results: Sequence[SaveResult],
+        link: str | None,
+        *,
+        announce: bool,
+        reply_to: int,
+    ) -> None:
+        """Save what the TMS said and tell the customer, after looking again at the chat and the opt-outs.
+
+        The step and the yes are checked under the row lock, so a result is reported only once.
+        """
+        now = self._clock.now()
+        with self._sessions.begin() as s:
+            self._lock_conversation(s, conversation_id)
+            conv = s.get(Conversation, conversation_id)
+            if conv.step != Step.SAVING.value or conv.confirmed_by != agreement.confirmed_by:
+                return
+            ndr = s.get(Ndr, conv.ndr_pk)
+            before = _state_of(conv)
+            decision = report(before, results, payment_link=link, now=now)
+            if decision.state.step is Step.OPTED_OUT or self._opted_out(s, ndr):
+                self._mark_opted_out(s, conv, ndr, now)
+                return
+            final = is_final(results)
+            if not _may_speak(conv):
+                if not final:
+                    return
+                # A person has taken over: the result is saved and the chat is closed, without a word.
+                decision = replace(decision, state=replace(decision.state, step=Step.CLOSED), replies=())
+            elif not final and not announce:
+                return
+            elif final and _switched_to_prepaid(results):
+                conv.link_owed = link is None
+            language = Language(conv.language)
+            self._store(
+                s, conv, ndr, before, decision, language=language, understanding=None, reply_to=reply_to, now=now
+            )
 
     def _lock_conversation(self, s: Session, conversation_id: int) -> None:
         s.execute(update(Conversation).where(Conversation.id == conversation_id).values(id=Conversation.id))
@@ -592,6 +884,26 @@ def _needs_no_reading(state: State) -> bool:
     return state.step in (Step.SAVING, Step.WITH_DESK, Step.OPTED_OUT) or state.outcome is Outcome.STOPPED_REPLYING
 
 
+def _opt_out_unsent() -> ColumnElement[bool]:
+    """True for an opted-out chat whose customer's opt-out was never queued for the TMS."""
+    stopped = select(TimelineEvent.ndr_pk).where(TimelineEvent.event == CUSTOMER_OPTED_OUT)
+    queued = select(TmsWrite.ndr_pk).where(TmsWrite.action == WriteAction.OPT_OUT.value)
+    return and_(
+        Conversation.step == Step.OPTED_OUT.value,
+        Conversation.ndr_pk.in_(stopped),
+        Conversation.ndr_pk.not_in(queued),
+    )
+
+
+def _switched_to_prepaid(results: Sequence[SaveResult]) -> bool:
+    return any(result.action is WriteAction.PREPAID and result.status is WriteStatus.CONFIRMED for result in results)
+
+
+def _may_speak(conv: Conversation) -> bool:
+    """False once a person has taken over, or a newer chat has replaced this one."""
+    return conv.control == CONTROL_BOT and conv.replaced_at is None
+
+
 def _hand_over(state: State, reason: str) -> Decision:
     """Send the chat to the desk without asking the AI. The reason never holds customer text."""
     handed = replace(state, step=Step.WITH_DESK, desk_replied=False)
@@ -623,12 +935,13 @@ def _asked(state: State) -> str:
         return _PART_NAMES[state.asked_for]
     request = state.request
     if state.step is Step.CONFIRMING:
-        if request.return_order:
-            return "a return"
-        if request.prepaid:
-            return "online payment"
-        if request.address_wanted:
-            return "a new address"
+        names = {
+            WriteAction.ADDRESS: "a new address",
+            WriteAction.PREPAID: "online payment",
+            WriteAction.REATTEMPT: _confirmation_detail(request),
+            WriteAction.RTO: "a return",
+        }
+        return "to confirm " + " and ".join(names[action] for action in agreed_writes(request))
     if state.asked_for in (Ask.DAY, Ask.SLOT) or request.day is not None:
         return "the date and slot"
     return "nothing yet"
