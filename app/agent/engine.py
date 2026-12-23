@@ -32,7 +32,7 @@ from app.agent.chats import (
 from app.agent.decide import Decision, Reading, Reply, SaveResult, decide, report
 from app.agent.opening import Opener, Started
 from app.agent.optouts import add_opt_out, is_opted_out, phone_hash
-from app.agent.outreach import FollowUps, Outreach
+from app.agent.outreach import OPEN_STATUS, FollowUps, Outreach
 from app.agent.readers import Signal, read_days, read_language, read_signal, read_slots
 from app.agent.replies import ReplyKey
 from app.agent.saving import Agreement, Saver, agreed_writes, is_final
@@ -65,7 +65,6 @@ SETTLE_ROOM = timedelta(seconds=20)
 UNHANDLED_AFTER = timedelta(seconds=60)
 # Older than this, the shipment is read again before we ask for a yes. Each read counts towards the rate limit.
 SHIPMENT_FRESH_FOR = timedelta(minutes=10)
-OPEN_STATUS = "NDR"
 
 _log = logging.getLogger(__name__)
 
@@ -164,14 +163,6 @@ class ConversationEngine:
         self._desk_minutes = desk_minutes
         self._speaker = Speaker(desk_contact)
         self._opener = Opener(box=box, speaker=self._speaker)
-        self._outreach = Outreach(
-            sessions=sessions,
-            clock=clock,
-            box=box,
-            speaker=self._speaker,
-            reminder_minutes=self._reminder_minutes,
-            desk_minutes=self._desk_minutes,
-        )
         self._turn_budget_seconds = turn_budget_seconds
         self._tms_timeout_seconds = tms_timeout_seconds
         self._saver = Saver(
@@ -180,6 +171,17 @@ class ConversationEngine:
             client_for=client_for,
             queue=queue,
             tms_timeout_seconds=tms_timeout_seconds,
+        )
+        self._outreach = Outreach(
+            sessions=sessions,
+            clock=clock,
+            box=box,
+            speaker=self._speaker,
+            opener=self._opener,
+            saver=self._saver,
+            auto_start_hours=self._auto_start_hours,
+            reminder_minutes=self._reminder_minutes,
+            desk_minutes=self._desk_minutes,
         )
 
     def start(self, account_id: int, awb: str) -> Started:
@@ -243,6 +245,10 @@ class ConversationEngine:
     def follow_up(self, deadline: datetime) -> FollowUps:
         """Scheduled work: remind silent customers once, then mark their chats for the desk."""
         return self._outreach.follow_up(deadline)
+
+    def start_due(self, account_id: int, deadline: datetime) -> int:
+        """Scheduled work: start a chat by itself for recent failed deliveries that have none. Returns how many."""
+        return self._outreach.start_due(account_id, deadline)
 
     # Scheduled work
 

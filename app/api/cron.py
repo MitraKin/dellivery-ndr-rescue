@@ -1,5 +1,5 @@
 """Scheduled work: finish the writes that are due, settle the chats waiting for them, follow up silent
-customers, then load new NDRs.
+customers, load new NDRs, then start chats for the new ones.
 
 Called every few minutes by an outside scheduler. Each call is short and safe to run twice.
 """
@@ -14,6 +14,7 @@ from starlette.datastructures import State
 router = APIRouter()
 FOLLOW_UP_DEADLINE = timedelta(seconds=15)
 SYNC_DEADLINE = timedelta(seconds=60)
+START_DEADLINE = timedelta(seconds=30)
 # Vercel stops a request after 300 seconds, so no part starts new work once the tick has run this long.
 TICK_DEADLINE = timedelta(seconds=240)
 
@@ -39,4 +40,6 @@ def _tick(state: State) -> dict[str, int]:
     state.engine.settle()
     state.engine.follow_up(min(state.clock.now() + FOLLOW_UP_DEADLINE, end))
     result = state.intake.sync(state.account_id(), deadline=min(state.clock.now() + SYNC_DEADLINE, end))
+    if state.clock.now() < end:
+        state.engine.start_due(state.account_id(), deadline=min(state.clock.now() + START_DEADLINE, end))
     return {"writes_finished": writes_finished, "ndrs_created": result.created}

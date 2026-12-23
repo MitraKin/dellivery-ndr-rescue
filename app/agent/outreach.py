@@ -1,6 +1,7 @@
-"""Scheduled work with customers who have not answered: one reminder, and after that the desk.
+"""Scheduled work for chats: starting chats for new failed deliveries, and following up customers who are silent.
 
-No TMS or AI is used. Each chat is handled in its own short transaction that locks it first, so a customer
+Reminders use no TMS or AI. Starting a chat reads the shipment from the TMS first, outside any transaction, and
+only then locks the NDR's row. Each chat is handled in its own short transaction that locks it first, so a customer
 who writes, a person who takes over or a second run at the same moment is seen before anything is done.
 """
 
@@ -9,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum, auto
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.agent.chats import (
@@ -22,14 +23,17 @@ from app.agent.chats import (
     state_of,
 )
 from app.agent.decide import remind
-from app.agent.optouts import is_opted_out, phone_hash
+from app.agent.opening import ARRANGEMENTS, Opener
+from app.agent.optouts import add_opt_out, is_opted_out, phone_hash
 from app.agent.replies import ReplyKey
+from app.agent.saving import Saver
 from app.agent.speaker import Speaker
 from app.agent.types import Language, Step
 from app.clock import IST, Clock
-from app.db.models import Conversation, Message, Ndr
+from app.db.models import Conversation, Message, Ndr, TmsWrite
 from app.security import SecretBox
 from app.timeline import record
+from app.tms.writes import WriteStatus
 
 # The steps where the next move is the customer's.
 _WAITING_STEPS = (Step.WAITING.value, Step.COLLECTING.value, Step.CONFIRMING.value)
@@ -37,6 +41,10 @@ _WAITING_STEPS = (Step.WAITING.value, Step.COLLECTING.value, Step.CONFIRMING.val
 _FIRST_CONTACT_HOUR = 9
 _LAST_CONTACT_HOUR = 21
 _NO_REPLY = "no reply"
+# One run reads at most this many NDRs from the TMS, so it stays inside the rate limit.
+START_BATCH = 10
+# The shipment status of an NDR the customer can still be rescued from.
+OPEN_STATUS = "NDR"
 
 _log = logging.getLogger(__name__)
 
@@ -66,6 +74,9 @@ class Outreach:
         clock: Clock,
         box: SecretBox,
         speaker: Speaker,
+        opener: Opener,
+        saver: Saver,
+        auto_start_hours: int,
         reminder_minutes: int,
         desk_minutes: int,
     ) -> None:
@@ -73,8 +84,81 @@ class Outreach:
         self._clock = clock
         self._box = box
         self._speaker = speaker
+        self._opener = opener
+        self._saver = saver
+        self._auto_start_hours = auto_start_hours
         self._reminder_after = timedelta(minutes=reminder_minutes)
         self._desk_after = timedelta(minutes=desk_minutes)
+
+    def start_due(self, account_id: int, deadline: datetime) -> int:
+        """Start a chat for each recent failed delivery of this account that has none. Returns how many.
+
+        Nothing starts when the setting is off, outside the hours of contact, or once the deadline has come.
+        An NDR that cannot be read is left alone, so the next run tries it again.
+        """
+        if not self._may_start(deadline):
+            return 0
+        started = 0
+        for ndr_pk, awb in self._new_failures(account_id):
+            if not self._may_start(deadline):
+                break
+            try:
+                if self._start_one(account_id, ndr_pk, awb, deadline):
+                    started += 1
+            except Exception as error:  # noqa: BLE001 - one broken NDR must not stop the others
+                # Only the type: the message or traceback could hold customer data.
+                _log.error("NDR %d could not be started: %s", ndr_pk, type(error).__name__)
+        return started
+
+    def _may_start(self, deadline: datetime) -> bool:
+        """True if the setting is on, the hours allow new contact, and the deadline has not come."""
+        now = self._clock.now()
+        return self._auto_start_hours > 0 and now < deadline and _may_contact(now)
+
+    def _new_failures(self, account_id: int) -> list[tuple[int, str]]:
+        """The oldest recent failed deliveries of this account with no chat of any kind and no decision yet."""
+        failed_at = func.coalesce(Ndr.attempted_at, Ndr.received_at)
+        since = self._clock.now() - timedelta(hours=self._auto_start_hours)
+        query = (
+            select(Ndr.id, Ndr.awb)
+            .where(
+                Ndr.account_id == account_id,
+                Ndr.outreach_done_at.is_(None),
+                failed_at >= since,
+                ~exists().where(Conversation.ndr_pk == Ndr.id),
+            )
+            .order_by(failed_at, Ndr.id)
+            .limit(START_BATCH)
+        )
+        with self._sessions() as s:
+            return [(row.id, row.awb) for row in s.execute(query)]
+
+    def _start_one(self, account_id: int, ndr_pk: int, awb: str, deadline: datetime) -> bool:
+        """Start the chat for one NDR if it still needs one. True if a chat was opened.
+
+        The TMS is read first, with no transaction open. Then the NDR's row is locked, and a chat that appeared
+        in the meantime, such as one from the eval hook, is kept as it is.
+        """
+        shipment = self._saver.read_shipment(account_id, awb, deadline)
+        if shipment is None:
+            return False
+        with self._sessions.begin() as s:
+            # An UPDATE on the row makes any other run or hook wait for this transaction, as the engine's start does.
+            s.execute(update(Ndr).where(Ndr.id == ndr_pk).values(id=Ndr.id))
+            ndr = s.get(Ndr, ndr_pk)
+            if ndr.outreach_done_at is not None or _has_chat(s, ndr_pk):
+                return False
+            now = self._clock.now()
+            ndr.outreach_done_at = now
+            hashed = phone_hash(self._box, ndr.customer_phone)
+            if shipment.opted_out:
+                # Only the TMS knows about this STOP, so keep it for the next shipment too.
+                add_opt_out(s, account_id, hashed, now)
+                return False
+            if shipment.status != OPEN_STATUS or is_opted_out(s, account_id, hashed) or _arranged(s, ndr_pk):
+                return False
+            self._opener.open_chat(s, ndr_pk, account_id, True, now)
+            return True
 
     def follow_up(self, deadline: datetime) -> FollowUps:
         """Remind or mark every chat that is due. No new chat is started once the deadline has come."""
@@ -178,3 +262,25 @@ class Outreach:
 def _may_contact(now: datetime) -> bool:
     """False at night, when new contact is held."""
     return _FIRST_CONTACT_HOUR <= now.astimezone(IST).hour < _LAST_CONTACT_HOUR
+
+
+def _has_chat(s: Session, ndr_pk: int) -> bool:
+    """True if the NDR has a chat of any kind, including one that was replaced."""
+    return s.scalar(select(Conversation.id).where(Conversation.ndr_pk == ndr_pk).limit(1)) is not None
+
+
+def _arranged(s: Session, ndr_pk: int) -> bool:
+    """True if a re-attempt or a return was asked for and has not been refused.
+
+    The same check as Opener's, which is private to it. Kept here so an NDR that is already arranged gets no chat.
+    """
+    found = s.scalar(
+        select(TmsWrite.id)
+        .where(
+            TmsWrite.ndr_pk == ndr_pk,
+            TmsWrite.action.in_(ARRANGEMENTS),
+            TmsWrite.status != WriteStatus.REJECTED.value,
+        )
+        .limit(1)
+    )
+    return found is not None
