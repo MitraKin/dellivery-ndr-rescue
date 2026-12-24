@@ -1,10 +1,11 @@
-"""The ops console, for desk staff: a login, and a live list of every current chat.
+"""The ops console, for desk staff: a login, a live list of every current chat, and one chat's page.
 
-Nothing here calls the TMS or the AI. The pages only read the database, and the list is
-built with three queries at most, however many chats there are.
+Nothing here calls the TMS or the AI. The pages only read the database. The list is built with
+three queries at most, however many chats there are, and a chat's page with three.
 """
 
 import hmac
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -21,12 +22,34 @@ from sqlalchemy.engine import Row
 from sqlalchemy.orm import Session
 from starlette.datastructures import QueryParams
 
-from app.agent.chats import CONTROL_DESK, HANDED_TO_DESK
+from app.agent.chats import (
+    BOT,
+    CONFIRMATION_ASKED,
+    CONTROL_DESK,
+    CONVERSATION_CLOSED,
+    CONVERSATION_STARTED,
+    CUSTOMER,
+    CUSTOMER_CONFIRMED,
+    CUSTOMER_OPTED_OUT,
+    HANDED_TO_DESK,
+    MESSAGE_UNDERSTOOD,
+    REMINDER_SENT,
+)
 from app.agent.types import Outcome, Step
 from app.api.chat import HEADERS
+from app.clock import IST
 from app.db.models import Conversation, Message, Ndr, TimelineEvent, TmsWrite
 from app.security import SecretBox
-from app.tms.writes import WriteStatus
+from app.tms.intake import NDR_RECEIVED
+from app.tms.writes import (
+    WRITE_CONFIRMED,
+    WRITE_DELAYED,
+    WRITE_NEEDS_DESK,
+    WRITE_REJECTED,
+    WRITE_REQUESTED,
+    WRITE_SENT,
+    WriteStatus,
+)
 
 LOGIN_PATH = "/console/login"
 COOKIE = "console_session"
@@ -46,7 +69,7 @@ REASON_LABELS = {
     "CUSTOMER_NOT_REACHABLE": "Customer not reachable",
     "ADDRESS_ISSUE": "Address issue",
     "FUTURE_DELIVERY_REQUESTED": "Future delivery requested",
-    "CUSTOMER_REFUSED": "Customer refused",
+    "CUSTOMER_REFUSED": "Refused",
     "COD_NOT_READY": "COD not ready",
 }
 _STATUS_TEXT = {"booked": "Booked", "returned": "Returned", "waiting": "Waiting", "progress": "In progress"}
@@ -56,6 +79,28 @@ _CLOSED_TEXT = {
     Outcome.STOPPED_REPLYING.value: "Closed: abuse",
     Outcome.ALREADY_ARRANGED.value: "Closed: already arranged",
 }
+_EVENT_TEXT = {
+    NDR_RECEIVED: "Failed delivery received from the TMS",
+    CONVERSATION_STARTED: "Chat started",
+    MESSAGE_UNDERSTOOD: "Customer's message understood",
+    CONFIRMATION_ASKED: "We asked the customer to confirm",
+    CUSTOMER_CONFIRMED: "Customer said yes",
+    HANDED_TO_DESK: "Handed to the desk",
+    CONVERSATION_CLOSED: "Chat closed",
+    CUSTOMER_OPTED_OUT: "Customer opted out",
+    REMINDER_SENT: "Reminder sent",
+    WRITE_REQUESTED: "Change requested",
+    WRITE_SENT: "Change sent to the TMS",
+    WRITE_CONFIRMED: "TMS confirmed the change",
+    WRITE_REJECTED: "TMS refused the change",
+    WRITE_DELAYED: "Saving the change is taking longer than usual",
+    WRITE_NEEDS_DESK: "The desk needs to check this change",
+}
+_SENDERS = {CUSTOMER: "Customer", BOT: "Bot", "desk": "Desk"}
+# Cookies and addresses come from outside. Python refuses to turn thousands of digits into a number.
+_DIGITS = re.compile(r"[0-9]{1,12}")
+# The largest id the database column holds.
+_MAX_ID = 2**31 - 1
 _IN_PROGRESS = (Step.COLLECTING.value, Step.CONFIRMING.value, Step.SAVING.value)
 _TEMPLATES = Environment(loader=FileSystemLoader(Path(__file__).parents[1] / "web" / "templates"), autoescape=True)
 
@@ -125,6 +170,52 @@ class _Board:
     next_href: str | None
 
 
+@dataclass(frozen=True)
+class _Shipment:
+    """The shipment and its customer. Only the chat's own page shows the phone number."""
+
+    awb: str
+    customer: str
+    phone: str
+    address: str
+    brand: str
+    reason: str
+    language: str
+    cod_amount: int
+    remark: str
+    attempted: str
+
+
+@dataclass(frozen=True)
+class _Said:
+    """One message of the chat."""
+
+    sender: str
+    who: str
+    text: str
+    time: str
+
+
+@dataclass(frozen=True)
+class _Event:
+    """One timeline entry, in plain words. The code name is only for the page's attribute."""
+
+    name: str
+    text: str
+    detail: str
+    time: str
+
+
+@dataclass(frozen=True)
+class _Detail:
+    """Everything one chat's page shows."""
+
+    shipment: _Shipment
+    messages: list[_Said]
+    events: list[_Event]
+    poll: str
+
+
 class _Refused(Exception):
     """Stops a request before its page runs. It carries the answer to send instead."""
 
@@ -170,7 +261,7 @@ def _logged_in(request: Request) -> bool:
     """A strange or old cookie is simply not logged in, never an error."""
     end_text, _, signature = request.cookies.get(COOKIE, "").partition(".")
     password = _password(request)
-    if password is None or not end_text.isdigit():
+    if password is None or not _DIGITS.fullmatch(end_text):
         return False
     end = int(end_text)
     now = request.app.state.clock.now().timestamp()
@@ -256,17 +347,94 @@ def rows(request: Request) -> HTMLResponse:
     return _render("console_rows.html", filters=filters, board=board)
 
 
+@router.get("/console/conversations/{number}")
+def conversation(request: Request, number: str) -> HTMLResponse:
+    """One chat: the shipment, the messages and the shipment's timeline."""
+    return _chat_page(request, number, "console_chat.html")
+
+
+@router.get("/console/conversations/{number}/live")
+def conversation_live(request: Request, number: str) -> HTMLResponse:
+    """Only the messages and the timeline, which the page asks for again every 5 seconds."""
+    return _chat_page(request, number, "console_live.html")
+
+
+def _chat_page(request: Request, number: str, template: str) -> HTMLResponse:
+    """A chat that doesn't exist, or a number that can't be one, is simply not found."""
+    detail = None
+    # The path is taken as text, so that a strange one gets our 404 and headers.
+    if _DIGITS.fullmatch(number) and int(number) <= _MAX_ID:
+        with request.app.state.sessions() as s:
+            detail = _detail(s, int(number))
+    if detail is None:
+        return _render("not_found.html", status_code=404)
+    return _render(template, chat=detail)
+
+
+def _detail(s: Session, conversation_id: int) -> _Detail | None:
+    """Three queries. The timeline is the whole shipment's, but the messages are this chat's only."""
+    found = s.execute(
+        select(Conversation, Ndr).join(Ndr, Ndr.id == Conversation.ndr_pk).where(Conversation.id == conversation_id)
+    ).one_or_none()
+    if found is None:
+        return None
+    chat, ndr = found
+    messages = s.scalars(select(Message).where(Message.conversation_id == chat.id).order_by(Message.id))
+    events = s.scalars(select(TimelineEvent).where(TimelineEvent.ndr_pk == ndr.id).order_by(TimelineEvent.id))
+    return _Detail(
+        shipment=_shipment(ndr, chat.language),
+        messages=[_said(message) for message in messages],
+        events=[_event(event) for event in events],
+        poll=f"/console/conversations/{chat.id}/live",
+    )
+
+
+def _shipment(ndr: Ndr, language: str) -> _Shipment:
+    return _Shipment(
+        awb=ndr.awb,
+        customer=ndr.customer_name,
+        phone=ndr.customer_phone,
+        address=", ".join(part for part in (ndr.address_line1, ndr.city, ndr.pincode) if part),
+        brand=ndr.brand,
+        reason=_reason_label(ndr.reason_code),
+        language=LANGUAGES.get(language, language),
+        cod_amount=ndr.cod_amount,
+        remark=ndr.courier_remark or "",
+        attempted=_when(ndr.attempted_at) if ndr.attempted_at else "",
+    )
+
+
+def _said(message: Message) -> _Said:
+    who = _SENDERS.get(message.sender, message.sender)
+    return _Said(sender=message.sender, who=who, text=message.text, time=_when(message.created_at))
+
+
+def _event(event: TimelineEvent) -> _Event:
+    # An event added later has no sentence yet. It is still shown, with its name made readable.
+    text = _EVENT_TEXT.get(event.event, event.event.replace("_", " ").capitalize())
+    return _Event(name=event.event, text=text, detail=event.detail or "", time=_when(event.at))
+
+
+def _when(moment: datetime) -> str:
+    return moment.astimezone(IST).strftime("%d %b %Y, %H:%M")
+
+
 def _filters(params: QueryParams) -> _Filters:
     """Reads the address. A strange status or page is treated as not given, never as an error."""
     status = params.get("status", "")
     return _Filters(
         status=status if status in STATUS_TABS else "",
-        brand=params.get("brand", "").strip(),
-        reason=params.get("reason", "").strip(),
-        language=params.get("language", "").strip(),
-        awb=params.get("awb", "").strip(),
+        brand=_text(params, "brand"),
+        reason=_text(params, "reason"),
+        language=_text(params, "language"),
+        awb=_text(params, "awb"),
         page=_page(params.get("page", "")),
     )
+
+
+def _text(params: QueryParams, name: str) -> str:
+    """One typed filter. PostgreSQL refuses the NUL character, so it is dropped."""
+    return params.get(name, "").replace("\x00", "").strip()
 
 
 def _page(text: str) -> int:

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="htmx-config" content='{"includeIndicatorStyles": false, "allowEval": false}'>
+  <title>{{ chat.shipment.awb }} · Ops console</title>
+  <link rel="stylesheet" href="/static/console.css">
+  <script src="/static/htmx.min.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Ops console</h1>
+    <form method="post" action="/console/logout">
+      <button type="submit">Log out</button>
+    </form>
+  </header>
+  <main>
+    <p><a href="/console">All chats</a></p>
+    <h2>{{ chat.shipment.awb }}</h2>
+    <dl class="shipment">
+      <dt>Customer</dt><dd>{{ chat.shipment.customer }}</dd>
+      <dt>Phone</dt><dd>{{ chat.shipment.phone }}</dd>
+      <dt>Address before the chat</dt><dd>{{ chat.shipment.address }}</dd>
+      <dt>Brand</dt><dd>{{ chat.shipment.brand }}</dd>
+      <dt>Reason</dt><dd>{{ chat.shipment.reason }}</dd>
+      <dt>Language</dt><dd>{{ chat.shipment.language }}</dd>
+      <dt>Cash to collect before the chat</dt><dd>₹{{ chat.shipment.cod_amount }}</dd>
+      <dt>Courier remark</dt><dd>{{ chat.shipment.remark }}</dd>
+      <dt>Failed attempt (IST)</dt><dd>{{ chat.shipment.attempted }}</dd>
+    </dl>
+
+    <div id="live" hx-get="{{ chat.poll }}" hx-trigger="every 5s" hx-swap="innerHTML">
+      {% include "console_live.html" %}
+    </div>
+  </main>
+</body>
+</html>

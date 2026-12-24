@@ -1,0 +1,23 @@
+<section>
+  <h3>Messages in this chat</h3>
+  <ol class="said">
+    {% for message in chat.messages %}
+    <li data-sender="{{ message.sender }}">
+      <p class="meta"><strong>{{ message.who }}</strong> <time>{{ message.time }}</time></p>
+      <p class="text">{{ message.text }}</p>
+    </li>
+    {% endfor %}
+  </ol>
+</section>
+<section>
+  <h3>Timeline of the shipment</h3>
+  <ol class="timeline">
+    {% for event in chat.events %}
+    <li data-event="{{ event.name }}">
+      <time>{{ event.time }}</time>
+      <span>{{ event.text }}</span>
+      {% if event.detail %}<span class="detail">{{ event.detail }}</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+</section>

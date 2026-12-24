@@ -169,3 +169,68 @@ td.empty {
   color: #b42318;
   font-weight: 600;
 }
+
+/* One chat's page. */
+.shipment {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 16px;
+  padding: 12px;
+  background: #fff;
+}
+
+.shipment dt {
+  color: #4b5563;
+}
+
+.shipment dd {
+  margin: 0;
+}
+
+.said,
+.timeline {
+  padding: 0;
+  list-style: none;
+}
+
+.said li,
+.timeline li {
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border-left: 4px solid #9aa5b1;
+  background: #fff;
+}
+
+.said li[data-sender="customer"] {
+  border-left-color: #1f3a4d;
+}
+
+.said li[data-sender="desk"] {
+  border-left-color: #b42318;
+}
+
+.said p {
+  margin: 0;
+}
+
+/* Customers type line breaks, and may type very long words. */
+.said .text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.meta,
+.timeline time {
+  color: #4b5563;
+  font-size: 13px;
+}
+
+.timeline time {
+  margin-right: 8px;
+}
+
+.detail {
+  display: block;
+  color: #4b5563;
+  overflow-wrap: anywhere;
+}
