@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="htmx-config" content='{"includeIndicatorStyles": false, "allowEval": false}'>
+  <title>Ops console</title>
+  <link rel="stylesheet" href="/static/console.css">
+  <script src="/static/htmx.min.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Ops console</h1>
+    <form method="post" action="/console/logout">
+      <button type="submit">Log out</button>
+    </form>
+  </header>
+  <main>
+    <form class="filters" method="get" action="/console">
+      <input type="hidden" name="status" value="{{ filters.status }}">
+      <label>Brand
+        <select name="brand">
+          <option value="">All brands</option>
+          {% for brand in brands %}
+          <option value="{{ brand }}"{% if brand == filters.brand %} selected{% endif %}>{{ brand }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Reason
+        <select name="reason">
+          <option value="">All reasons</option>
+          {% for code, label in reasons %}
+          <option value="{{ code }}"{% if code == filters.reason %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Language
+        <select name="language">
+          <option value="">All languages</option>
+          {% for code, label in languages %}
+          <option value="{{ code }}"{% if code == filters.language %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Shipment number
+        <input type="search" name="awb" value="{{ filters.awb }}" autocomplete="off">
+      </label>
+      <button type="submit">Show</button>
+    </form>
+
+    {# The list asks for itself again with the same filters. Filters are applied by a full page load. #}
+    <section id="board" hx-get="{{ board.poll }}" hx-trigger="every 5s" hx-swap="innerHTML">
+      {% include "console_rows.html" %}
+    </section>
+  </main>
+</body>
+</html>

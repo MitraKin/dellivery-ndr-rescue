@@ -1,0 +1,45 @@
+<nav class="tabs" aria-label="Chats by status">
+  {% for tab in board.tabs %}
+  <a href="{{ tab.href }}" data-tab="{{ tab.key }}" data-count="{{ tab.count }}"{% if tab.active %} aria-current="page"{% endif %}>{{ tab.label }} <span>{{ tab.count }}</span></a>
+  {% endfor %}
+</nav>
+
+<p class="summary">{{ board.total }} chat{% if board.total != 1 %}s{% endif %}</p>
+
+<table>
+  <thead>
+    <tr>
+      <th scope="col">Shipment</th>
+      <th scope="col">Customer</th>
+      <th scope="col">City</th>
+      <th scope="col">Brand</th>
+      <th scope="col">Reason</th>
+      <th scope="col">Language</th>
+      <th scope="col">Status</th>
+      <th scope="col">Last message</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in board.rows %}
+    <tr data-chat="{{ row.id }}" data-status="{{ row.status }}">
+      <td><a href="/console/conversations/{{ row.id }}">{{ row.awb }}</a></td>
+      <td>{{ row.customer }}</td>
+      <td>{{ row.city }}</td>
+      <td>{{ row.brand }}</td>
+      <td>{{ row.reason }}</td>
+      <td>{{ row.language }}</td>
+      <td class="status {{ row.status }}">{{ row.status_text }}</td>
+      <td>{{ row.ago }}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="8" class="empty">No chats match these filters.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+{% if board.prev_href or board.next_href %}
+<nav class="pages" aria-label="Pages">
+  {% if board.prev_href %}<a href="{{ board.prev_href }}">Previous</a>{% endif %}
+  {% if board.next_href %}<a href="{{ board.next_href }}">Next</a>{% endif %}
+</nav>
+{% endif %}
