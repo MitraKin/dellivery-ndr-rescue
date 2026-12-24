@@ -40,4 +40,4 @@ target-version = "py313"
 select = ["E", "F", "I", "UP", "B", "SIM", "BLE", "DTZ"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app", "tests"]
+known-first-party = ["app", "tests", "evals"]
