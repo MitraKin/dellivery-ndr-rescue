@@ -29,9 +29,10 @@ from app.agent.chats import (
 from app.agent.optouts import add_opt_out, is_opted_out, phone_hash
 from app.agent.outreach import OPEN_STATUS
 from app.agent.readers import check_day
-from app.agent.replies import ReplyKey, render
+from app.agent.replies import ReplyKey
 from app.agent.saving import Saver
 from app.agent.types import Language, Outcome, RescueRequest, Step
+from app.brands import Brands
 from app.clock import Clock
 from app.db.models import Conversation, Message, Ndr, TmsWrite
 from app.security import SecretBox
@@ -95,6 +96,7 @@ class _Target:
     ndr_pk: int
     account_id: int
     awb: str
+    brand: str
     language: Language
 
 
@@ -113,6 +115,7 @@ class Desk:
         answer_through: Callable[[int, int, datetime], None],
         send_opt_out: Callable[[int, datetime, WriteSource], None],
         saver: Saver,
+        brands: Brands,
         queue: WriteQueue,
         pincode_ok: Callable[[int, str, datetime, datetime], bool | None],
         mark_opted_out: Callable[[Session, Conversation, Ndr, datetime], None],
@@ -127,6 +130,7 @@ class Desk:
         self._answer_through = answer_through
         self._send_opt_out = send_opt_out
         self._saver = saver
+        self._brands = brands
         self._queue = queue
         self._pincode_ok = pincode_ok
         self._mark_opted_out = mark_opted_out
@@ -236,7 +240,7 @@ class Desk:
             if conv.step == Step.SAVING.value:
                 return DeskAnswer.BUSY
             ndr = s.get(Ndr, conv.ndr_pk)
-            return _Target(ndr.id, ndr.account_id, ndr.awb, Language(conv.language))
+            return _Target(ndr.id, ndr.account_id, ndr.awb, ndr.brand, Language(conv.language))
 
     def _checked_details(self, action: str, details: Mapping[str, str]) -> tuple[WriteAction, BaseModel] | None:
         """The action and its checked details, or None if something is missing or wrong."""
@@ -282,7 +286,8 @@ class Desk:
     def _suggest(
         self, conversation_id: int, target: _Target, kind: WriteAction, payload: BaseModel, deadline: datetime
     ) -> str:
-        """Our own sentence about the saved result, in the chat's language."""
+        """The sentence about the saved result, in the chat's language and the brand's words."""
+        render = self._brands.get(target.brand).render
         if isinstance(payload, ReattemptPayload):
             return render(target.language, ReplyKey.SAVED_BOOKING, date=payload.date, slot=payload.slot)
         if kind is WriteAction.ADDRESS:

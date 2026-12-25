@@ -8,16 +8,17 @@ from sqlalchemy.orm import Session
 from app.agent.chats import BOT
 from app.agent.decide import Reply
 from app.agent.readers import last_day
-from app.agent.replies import render
 from app.agent.types import Language
+from app.brands import Brands
 from app.db.models import Conversation, Message
 
 
 class Speaker:
     """The only code that writes a bot message. Every sentence comes from a template."""
 
-    def __init__(self, desk_contact: str) -> None:
+    def __init__(self, desk_contact: str, brands: Brands) -> None:
         self._desk_contact = desk_contact
+        self._brands = brands
 
     def say(
         self,
@@ -41,7 +42,8 @@ class Speaker:
             "desk_contact": self._desk_contact,
             "last_day": last_day(now),
         }
-        texts = [render(language, reply.key, **(base | reply.values)) for reply in replies]
+        wording = self._brands.get(brand)
+        texts = [wording.render(language, reply.key, **(base | reply.values)) for reply in replies]
         text = "\n".join(texts)
         s.add(
             Message(

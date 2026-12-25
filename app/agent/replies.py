@@ -169,14 +169,25 @@ def _as_text(value: object, names: Names) -> str:
     return str(value)
 
 
-def render(language: Language, key: ReplyKey, **values: object) -> str:
+def fields_of_own(sentence: str) -> frozenset[str]:
+    """The fields a sentence has, such as date in "{date}"."""
+    return frozenset(_FIELD.findall(sentence))
+
+
+def fields_of(language: Language, key: ReplyKey) -> frozenset[str]:
+    """The fields of our own sentence."""
+    return fields_of_own(_TEMPLATES[language][key.value])
+
+
+def render(language: Language, key: ReplyKey, own: str | None = None, /, **values: object) -> str:
     """The text of one reply in one language, with its fields filled in. KeyError if a field is missing.
 
+    `own` is a brand's sentence that is used in place of ours.
     Fields are filled in one pass over the template, so a value that contains braces is inserted as typed.
     Extra values are ignored. None counts as missing, because it would otherwise be printed as "None".
     """
     names = _NAMES[language]
-    template = _TEMPLATES[language][key.value]
+    template = own or _TEMPLATES[language][key.value]
 
     def fill(match: re.Match[str]) -> str:
         name = match.group(1)

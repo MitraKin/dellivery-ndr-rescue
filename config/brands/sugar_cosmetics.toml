@@ -1,0 +1,7 @@
+brand = "Sugar Cosmetics"
+languages = ["en", "hi", "hinglish", "ta"]
+
+[allow]
+online_payment = true
+address_change = true
+return = true

@@ -11,7 +11,7 @@ from datetime import date, datetime
 from app.agent.address import AddressParts, city_for
 from app.agent.readers import DayProblem, Signal, check_day, last_day, resolve_day
 from app.agent.replies import ReplyKey
-from app.agent.types import Ask, Outcome, RescueRequest, State, Step
+from app.agent.types import ALL_ALLOWED, Allowed, Ask, Outcome, RescueRequest, State, Step
 from app.clock import IST
 from app.llm.schemas import Intent, Understanding
 from app.tms.writes import Slot, WriteAction, WriteStatus
@@ -104,7 +104,7 @@ def _edit(req: RescueRequest, **changes: object) -> RescueRequest:
     return req.model_copy(update=changes)
 
 
-def decide(state: State, reading: Reading, now: datetime) -> Decision:
+def decide(state: State, reading: Reading, now: datetime, allowed: Allowed = ALL_ALLOWED) -> Decision:
     """The reply and the writes for one customer message, checking the rules in the order of the plan."""
     settled = _settled(state, reading)
     if settled is not None:
@@ -115,8 +115,11 @@ def decide(state: State, reading: Reading, now: datetime) -> Decision:
         state = _reopen(state)
     if _intent(reading) is Intent.ABUSE:
         return _abuse(state)
+    refused = _not_allowed(reading, allowed)
+    if refused is not None:
+        return _to_desk(state, f"{refused} is not allowed for this brand")
     if not _understood(reading):
-        return _unclear(state, now)
+        return _unclear(state, now, allowed)
     return _act(state, reading, now)
 
 
@@ -152,10 +155,10 @@ def report(state: State, results: Sequence[SaveResult], *, payment_link: str | N
     )
 
 
-def remind(state: State, now: datetime) -> Decision:
+def remind(state: State, now: datetime, allowed: Allowed = ALL_ALLOWED) -> Decision:
     """What the one reminder to a silent customer says. They have said nothing new, so nothing is saved."""
     if state.step is Step.WAITING:
-        lead: tuple[Reply, ...] = (Reply(ReplyKey.WHAT_I_CAN_DO),)
+        lead: tuple[Reply, ...] = (_choices(allowed),)
     elif state.step is Step.COLLECTING:
         # No question is open after a "no", and we don't ask again for a yes to what they refused.
         lead = (Reply(ReplyKey.ASK_CHANGE),) if state.asked_for is None else _next(state.request, now)[1]
@@ -239,13 +242,13 @@ def _understood(reading: Reading) -> bool:
     )
 
 
-def _unclear(state: State, now: datetime) -> Decision:
+def _unclear(state: State, now: datetime, allowed: Allowed) -> Decision:
     """Nothing understood. One reply that we did not follow; the second one in a row goes to the desk."""
     if state.unclear_count >= 1:
         return _to_desk(state, "two unclear replies in a row")
     state = replace(state, unclear_count=state.unclear_count + 1)
     if state.step is Step.WAITING:
-        return Decision(state, (Reply(ReplyKey.UNCLEAR), Reply(ReplyKey.WHAT_I_CAN_DO)))
+        return Decision(state, (Reply(ReplyKey.UNCLEAR), _choices(allowed)))
     req, more, asked, step = _next(state.request, now)
     return Decision(
         replace(state, request=req, asked_for=asked, step=step),
@@ -257,6 +260,30 @@ def _to_desk(state: State, reason: str) -> Decision:
     """Hand the chat to the desk. The reason goes into the timeline, so it never holds customer text."""
     handed = replace(state, step=Step.WITH_DESK, desk_replied=False)
     return Decision(handed, (Reply(ReplyKey.TO_DESK),), desk_reason=reason)
+
+
+# What a brand limits.
+
+
+def _not_allowed(reading: Reading, allowed: Allowed) -> str | None:
+    """The name of what the customer asks for and the brand doesn't allow, or None.
+
+    An address our readers could not make out counts too, or we would go on to ask for it.
+    """
+    intent = _intent(reading)
+    address = intent is Intent.CHANGE_ADDRESS or reading.address.found or reading.address_unclear
+    if address and not allowed.address_change:
+        return "address change"
+    if intent is Intent.PAY_ONLINE and not allowed.online_payment:
+        return "online payment"
+    if intent is Intent.REFUSE_ORDER and not allowed.returns:
+        return "return"
+    return None
+
+
+def _choices(allowed: Allowed) -> Reply:
+    """What the customer can do. A brand with a limit only gets asked for a day, so nothing else is offered."""
+    return Reply(ReplyKey.WHAT_I_CAN_DO if allowed == ALL_ALLOWED else ReplyKey.ASK_DAY_AND_SLOT)
 
 
 # Acting on a message that was understood.

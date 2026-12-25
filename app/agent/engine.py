@@ -39,6 +39,7 @@ from app.agent.replies import ReplyKey
 from app.agent.saving import Agreement, Saver, agreed_writes, is_final
 from app.agent.speaker import Speaker
 from app.agent.types import Ask, Language, Outcome, RescueRequest, State, Step
+from app.brands import Brands
 from app.clock import IST, Clock
 from app.db.models import Conversation, Message, Ndr, TimelineEvent, TmsWrite
 from app.llm.client import AiClient, AiUnavailable
@@ -146,6 +147,7 @@ class ConversationEngine:
         queue: WriteQueue,
         ai: AiClient,
         desk_contact: str,
+        brands: Brands,
         turn_budget_seconds: float,
         tms_timeout_seconds: float,
         auto_start_hours: int,
@@ -162,8 +164,9 @@ class ConversationEngine:
         self._auto_start_hours = auto_start_hours
         self._reminder_minutes = reminder_minutes
         self._desk_minutes = desk_minutes
-        self._speaker = Speaker(desk_contact)
-        self._opener = Opener(box=box, speaker=self._speaker)
+        self._brands = brands
+        self._speaker = Speaker(desk_contact, brands)
+        self._opener = Opener(box=box, speaker=self._speaker, brands=brands)
         self._turn_budget_seconds = turn_budget_seconds
         self._tms_timeout_seconds = tms_timeout_seconds
         self._saver = Saver(
@@ -180,6 +183,7 @@ class ConversationEngine:
             speaker=self._speaker,
             opener=self._opener,
             saver=self._saver,
+            brands=brands,
             auto_start_hours=self._auto_start_hours,
             reminder_minutes=self._reminder_minutes,
             desk_minutes=self._desk_minutes,
@@ -194,6 +198,7 @@ class ConversationEngine:
             answer_through=self._answer_through,
             send_opt_out=self._send_opt_out,
             saver=self._saver,
+            brands=brands,
             queue=queue,
             pincode_ok=self._pincode_ok,
             mark_opted_out=self._mark_opted_out,
@@ -550,10 +555,11 @@ class ConversationEngine:
         if len(snap.text) > MAX_CHARACTERS:
             return _Answer(Decision(state, (Reply(ReplyKey.TOO_LONG),)), snap.language)
         read = self._read(snap, deadline, now)
-        language = _language_for(snap.text, read.understanding, snap.language)
+        brand = self._brands.get(snap.brand)
+        language = brand.language(_language_for(snap.text, read.understanding, snap.language))
         if read.understanding is not None and read.understanding.intent is Intent.OPT_OUT:
             return _Answer(Decision(state), language, read.understanding, opt_out=True)
-        return _Answer(decide(state, read.reading, now), language, read.understanding)
+        return _Answer(decide(state, read.reading, now, brand.allowed), language, read.understanding)
 
     def _read(self, snap: _Snapshot, deadline: datetime, now: datetime) -> _Read:
         """Reads the parts of the message that our code can read, and sends the rest to the AI after masking."""

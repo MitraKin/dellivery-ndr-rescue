@@ -30,6 +30,7 @@ from app.agent.replies import ReplyKey
 from app.agent.saving import Saver
 from app.agent.speaker import Speaker
 from app.agent.types import Language, Step
+from app.brands import Brands
 from app.clock import IST, Clock
 from app.db.models import Conversation, Message, Ndr, TmsWrite
 from app.security import SecretBox
@@ -77,6 +78,7 @@ class Outreach:
         speaker: Speaker,
         opener: Opener,
         saver: Saver,
+        brands: Brands,
         auto_start_hours: int,
         reminder_minutes: int,
         desk_minutes: int,
@@ -87,6 +89,7 @@ class Outreach:
         self._speaker = speaker
         self._opener = opener
         self._saver = saver
+        self._brands = brands
         self._auto_start_hours = auto_start_hours
         self._reminder_after = timedelta(minutes=reminder_minutes)
         self._desk_after = timedelta(minutes=desk_minutes)
@@ -242,7 +245,7 @@ class Outreach:
 
     def _remind(self, s: Session, conv: Conversation, ndr: Ndr, now: datetime) -> None:
         """Send the reminder and keep what it repeats. Runs inside the caller's transaction."""
-        decision = remind(state_of(conv), now)
+        decision = remind(state_of(conv), now, self._brands.get(ndr.brand).allowed)
         after = decision.state
         conv.step = after.step.value
         conv.request = after.request.model_dump(mode="json")

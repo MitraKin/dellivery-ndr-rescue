@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from app.agent.engine import ConversationEngine
 from app.api import chat, console, cron, webhooks
 from app.api import eval as eval_hooks
+from app.brands import load_brands
 from app.clock import Clock, SystemClock
 from app.config import Settings
 from app.db.models import TmsAccount
@@ -41,6 +42,9 @@ def create_app(
     logging.getLogger("httpx").setLevel(logging.WARNING)
     # uvicorn logs every request path, and the webhook path holds its secret.
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
+
+    # Read first, so a mistake in a brand file stops the start before anything is opened.
+    brands = load_brands(settings.brands_folder)
 
     engine = make_engine(settings.database_url)
     sessions = make_session_factory(engine)
@@ -100,6 +104,7 @@ def create_app(
         queue=write_queue,
         ai=ai,
         desk_contact=settings.desk_contact,
+        brands=brands,
         turn_budget_seconds=settings.turn_budget_seconds,
         tms_timeout_seconds=settings.tms_timeout_seconds,
         auto_start_hours=settings.auto_start_hours,

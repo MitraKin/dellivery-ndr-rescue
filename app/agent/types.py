@@ -52,6 +52,18 @@ class Outcome(StrEnum):
     CLOSED_BY_DESK = "closed_by_desk"
 
 
+@dataclass(frozen=True)
+class Allowed:
+    """What the bot may arrange for a brand. New deliveries and STOP can't be limited."""
+
+    online_payment: bool = True
+    address_change: bool = True
+    returns: bool = True
+
+
+ALL_ALLOWED = Allowed()
+
+
 class RescueRequest(BaseModel):
     """What the customer has asked for so far. It holds an address, so errors never show its input."""
 

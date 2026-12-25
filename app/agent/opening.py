@@ -12,7 +12,8 @@ from app.agent.decide import Reply
 from app.agent.optouts import is_opted_out, phone_hash
 from app.agent.replies import ReplyKey
 from app.agent.speaker import Speaker
-from app.agent.types import Ask, Language, Outcome, RescueRequest, Step
+from app.agent.types import Allowed, Ask, Language, Outcome, RescueRequest, Step
+from app.brands import Brands
 from app.db.models import Conversation, Ndr, TmsWrite
 from app.security import SecretBox
 from app.timeline import record
@@ -50,9 +51,10 @@ class _Opening:
 class Opener:
     """Opens chats. Works inside the caller's transaction, which must already hold the NDR's row lock."""
 
-    def __init__(self, *, box: SecretBox, speaker: Speaker) -> None:
+    def __init__(self, *, box: SecretBox, speaker: Speaker, brands: Brands) -> None:
         self._box = box
         self._speaker = speaker
+        self._brands = brands
 
     def open_chat(self, s: Session, ndr_pk: int, account_id: int, is_open: bool, now: datetime) -> Started:
         """Replace the current chat, if any, and open a new one with its first message."""
@@ -64,8 +66,9 @@ class Opener:
         s.flush()
         opted_out = is_opted_out(s, account_id, phone_hash(self._box, ndr.customer_phone))
         closed = not opted_out and (not is_open or self._arranged(s, ndr_pk))
-        opening = _opening_for(ndr.reason_code, opted_out=opted_out, closed=closed)
-        language = _first_language(ndr.preferred_language, ndr.city)
+        brand = self._brands.get(ndr.brand)
+        opening = _opening_for(ndr.reason_code, brand.allowed, opted_out=opted_out, closed=closed)
+        language = brand.language(_first_language(ndr.preferred_language, ndr.city))
         conv = Conversation(
             public_id=secrets.token_urlsafe(24),
             ai_session_id=secrets.token_urlsafe(24),
@@ -114,10 +117,17 @@ def _first_language(preferred: str | None, city: str | None) -> Language:
     return Language.TA if city in TAMIL_CITIES else Language.EN
 
 
-def _opening_for(reason: str, *, opted_out: bool, closed: bool) -> _Opening:
+def _opening_for(reason: str, allowed: Allowed, *, opted_out: bool, closed: bool) -> _Opening:
     if opted_out:
         return _Opening(Step.OPTED_OUT, None, None, None)
     if closed:
         return _Opening(Step.CLOSED, Outcome.ALREADY_ARRANGED, ReplyKey.ALREADY_ARRANGED, None)
+    offered = {
+        "ADDRESS_ISSUE": allowed.address_change,
+        "CUSTOMER_REFUSED": allowed.returns,
+        "COD_NOT_READY": allowed.online_payment,
+    }
+    if not offered.get(reason, True):
+        return _Opening(Step.WAITING, None, ReplyKey.OPENING_OTHER, None)
     asked = Ask.LINE1 if reason == "ADDRESS_ISSUE" else None
     return _Opening(Step.WAITING, None, OPENINGS.get(reason, ReplyKey.OPENING_OTHER), asked)

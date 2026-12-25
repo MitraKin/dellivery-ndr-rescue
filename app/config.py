@@ -1,5 +1,7 @@
 """Settings, read from environment variables and a .env file."""
 
+from pathlib import Path
+
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -36,3 +38,5 @@ class Settings(BaseSettings):
     # How long a customer may stay silent before the one reminder, and before the desk gets the chat.
     reminder_minutes: int = Field(default=60, gt=0)
     desk_minutes: int = Field(default=120, gt=0)
+    # Where the brand files are. Empty means config/brands next to the app folder.
+    brands_folder: Path | None = None
