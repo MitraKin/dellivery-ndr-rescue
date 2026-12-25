@@ -1,7 +1,8 @@
 """The ops console, for desk staff: a login, a live list of every current chat, and one chat's page.
 
-Nothing here calls the TMS or the AI. The pages only read the database. The list is built with
-three queries at most, however many chats there are, and a chat's page with three.
+The pages only read the database. The list is built with three queries at most, however many chats
+there are, and a chat's page with four. The desk's buttons go to the engine, which decides again on
+every press, because the page they were pressed on may be old.
 """
 
 import hmac
@@ -17,7 +18,7 @@ from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.routing import APIRoute
 from jinja2 import Environment, FileSystemLoader
-from sqlalchemy import ColumnElement, Select, case, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, case, func, or_, select
 from sqlalchemy.engine import Row
 from sqlalchemy.orm import Session
 from starlette.datastructures import QueryParams
@@ -25,16 +26,21 @@ from starlette.datastructures import QueryParams
 from app.agent.chats import (
     BOT,
     CONFIRMATION_ASKED,
+    CONTROL_BOT,
     CONTROL_DESK,
     CONVERSATION_CLOSED,
     CONVERSATION_STARTED,
     CUSTOMER,
     CUSTOMER_CONFIRMED,
     CUSTOMER_OPTED_OUT,
+    HANDED_BACK,
     HANDED_TO_DESK,
     MESSAGE_UNDERSTOOD,
     REMINDER_SENT,
+    TAKEN_OVER,
 )
+from app.agent.desk import MESSAGE_LIMIT, DeskAnswer
+from app.agent.optouts import is_opted_out, phone_hash
 from app.agent.types import Outcome, Step
 from app.api.chat import HEADERS
 from app.clock import IST
@@ -78,6 +84,7 @@ _CLOSED_TEXT = {
     # After two abusive messages we say once that we stop replying. That is also a close for abuse.
     Outcome.STOPPED_REPLYING.value: "Closed: abuse",
     Outcome.ALREADY_ARRANGED.value: "Closed: already arranged",
+    Outcome.CLOSED_BY_DESK.value: "Closed by the desk",
 }
 _EVENT_TEXT = {
     NDR_RECEIVED: "Failed delivery received from the TMS",
@@ -88,6 +95,8 @@ _EVENT_TEXT = {
     HANDED_TO_DESK: "Handed to the desk",
     CONVERSATION_CLOSED: "Chat closed",
     CUSTOMER_OPTED_OUT: "Customer opted out",
+    TAKEN_OVER: "A person took over the chat",
+    HANDED_BACK: "Handed back to the bot",
     REMINDER_SENT: "Reminder sent",
     WRITE_REQUESTED: "Change requested",
     WRITE_SENT: "Change sent to the TMS",
@@ -97,6 +106,23 @@ _EVENT_TEXT = {
     WRITE_NEEDS_DESK: "The desk needs to check this change",
 }
 _SENDERS = {CUSTOMER: "Customer", BOT: "Bot", "desk": "Desk"}
+# Who has the chat, as the page says it. "replaced" and "opted_out" chats have no buttons.
+_CONTROL_TEXT = {
+    "replaced": "A newer chat exists for this shipment.",
+    "opted_out": "This customer asked us to stop. Nobody may write to them.",
+    CONTROL_BOT: "The bot has this chat.",
+    CONTROL_DESK: "A person has this chat. The bot is silent.",
+}
+# Why a press changed nothing. NOT_FOUND has no sentence: it is our 404 page.
+_REFUSED_TEXT = {
+    DeskAnswer.REPLACED: "A newer chat exists for this shipment. Nothing was changed.",
+    DeskAnswer.OPTED_OUT: "This customer asked us to stop, so nothing was sent or changed.",
+    DeskAnswer.NOT_TAKEN_OVER: "Take over the chat first. Nothing was changed.",
+    DeskAnswer.EMPTY: "Type a message before you send it.",
+    DeskAnswer.TOO_LONG: f"The message is longer than {MESSAGE_LIMIT:,} characters. It was not sent.",
+    DeskAnswer.BUSY: "The bot is busy or a change is still being saved. Try again in a moment.",
+    DeskAnswer.UNCLEAR: "The result of a change is not clear. Check it in the TMS first, then close the chat.",
+}
 # Cookies and addresses come from outside. Python refuses to turn thousands of digits into a number.
 _DIGITS = re.compile(r"[0-9]{1,12}")
 # The largest id the database column holds.
@@ -210,10 +236,24 @@ class _Event:
 class _Detail:
     """Everything one chat's page shows."""
 
+    path: str
+    control: str
+    control_text: str
     shipment: _Shipment
     messages: list[_Said]
     events: list[_Event]
-    poll: str
+
+
+@dataclass(frozen=True)
+class _Press:
+    """A button that changed nothing: why, and what was typed, so that it stays in the box."""
+
+    answer: DeskAnswer
+    typed: str
+
+    @property
+    def problem(self) -> str:
+        return _REFUSED_TEXT[self.answer]
 
 
 class _Refused(Exception):
@@ -248,13 +288,14 @@ def _password(request: Request) -> str | None:
     return text if text.strip() else None
 
 
-def _signature(request: Request, end: int, password: str) -> str:
-    """Signs the end time with the password, so that a new password ends every old login.
+def _box(request: Request) -> SecretBox:
+    """Built from settings on each call: the app does not keep it on its state."""
+    return SecretBox(request.app.state.settings.app_secret.get_secret_value())
 
-    The secret box is built from settings on each call: the app does not keep it on its state.
-    """
-    box = SecretBox(request.app.state.settings.app_secret.get_secret_value())
-    return box.fingerprint(f"console|{end}|{password}")
+
+def _signature(request: Request, end: int, password: str) -> str:
+    """Signs the end time with the password, so that a new password ends every old login."""
+    return _box(request).fingerprint(f"console|{end}|{password}")
 
 
 def _logged_in(request: Request) -> bool:
@@ -359,20 +400,70 @@ def conversation_live(request: Request, number: str) -> HTMLResponse:
     return _chat_page(request, number, "console_live.html")
 
 
-def _chat_page(request: Request, number: str, template: str) -> HTMLResponse:
-    """A chat that doesn't exist, or a number that can't be one, is simply not found."""
-    detail = None
-    # The path is taken as text, so that a strange one gets our 404 and headers.
+@router.post("/console/conversations/{number}/takeover")
+def take_over(request: Request, number: str) -> Response:
+    """The bot is silent from now on."""
+    return _press(request, number, request.app.state.engine.take_over)
+
+
+@router.post("/console/conversations/{number}/messages")
+def send(request: Request, number: str, text: Annotated[str, Form()] = "") -> Response:
+    """A person writes to the customer. A missing text is an empty one."""
+    say = request.app.state.engine.say_as_desk
+    return _press(request, number, lambda chat_id: say(chat_id, text), typed=text)
+
+
+@router.post("/console/conversations/{number}/release")
+def release(request: Request, number: str) -> Response:
+    """Hands the chat back to the bot."""
+    return _press(request, number, request.app.state.engine.hand_back)
+
+
+@router.post("/console/conversations/{number}/close")
+def close(request: Request, number: str) -> Response:
+    """Closes the chat without a result."""
+    return _press(request, number, request.app.state.engine.close_chat)
+
+
+@router.post("/console/conversations/{number}/opt-out")
+def opt_out(request: Request, number: str) -> Response:
+    """The customer asked the desk to stop."""
+    return _press(request, number, request.app.state.engine.opt_out_for)
+
+
+def _press(request: Request, number: str, act: Callable[[int], DeskAnswer], typed: str = "") -> Response:
+    """Does one button's work. Done goes back to the chat's page; a refusal shows it again and says why."""
+    chat_id = _chat_id(number)
+    answer = DeskAnswer.NOT_FOUND if chat_id is None else act(chat_id)
+    if answer is DeskAnswer.NOT_FOUND:
+        return _render("not_found.html", status_code=404)
+    if answer is DeskAnswer.DONE:
+        return RedirectResponse(f"/console/conversations/{chat_id}", status_code=303, headers=HEADERS)
+    return _chat_page(request, number, "console_chat.html", refused=_Press(answer, typed))
+
+
+def _chat_id(number: str) -> int | None:
+    """The path is taken as text, so that a strange one gets our 404 and headers."""
     if _DIGITS.fullmatch(number) and int(number) <= _MAX_ID:
+        return int(number)
+    return None
+
+
+def _chat_page(request: Request, number: str, template: str, refused: _Press | None = None) -> HTMLResponse:
+    """A chat that doesn't exist, or a number that can't be one, is simply not found."""
+    chat_id = _chat_id(number)
+    detail = None
+    if chat_id is not None:
         with request.app.state.sessions() as s:
-            detail = _detail(s, int(number))
+            detail = _detail(s, _box(request), chat_id)
     if detail is None:
         return _render("not_found.html", status_code=404)
-    return _render(template, chat=detail)
+    status_code = 200 if refused is None else 409
+    return _render(template, status_code, chat=detail, refused=refused, limit=MESSAGE_LIMIT)
 
 
-def _detail(s: Session, conversation_id: int) -> _Detail | None:
-    """Three queries. The timeline is the whole shipment's, but the messages are this chat's only."""
+def _detail(s: Session, box: SecretBox, conversation_id: int) -> _Detail | None:
+    """Four queries. The timeline is the whole shipment's, but the messages are this chat's only."""
     found = s.execute(
         select(Conversation, Ndr).join(Ndr, Ndr.id == Conversation.ndr_pk).where(Conversation.id == conversation_id)
     ).one_or_none()
@@ -381,12 +472,24 @@ def _detail(s: Session, conversation_id: int) -> _Detail | None:
     chat, ndr = found
     messages = s.scalars(select(Message).where(Message.conversation_id == chat.id).order_by(Message.id))
     events = s.scalars(select(TimelineEvent).where(TimelineEvent.ndr_pk == ndr.id).order_by(TimelineEvent.id))
+    control = _control(s, box, chat, ndr)
     return _Detail(
+        path=f"/console/conversations/{chat.id}",
+        control=control,
+        control_text=_CONTROL_TEXT[control],
         shipment=_shipment(ndr, chat.language),
         messages=[_said(message) for message in messages],
         events=[_event(event) for event in events],
-        poll=f"/console/conversations/{chat.id}/live",
     )
+
+
+def _control(s: Session, box: SecretBox, chat: Conversation, ndr: Ndr) -> str:
+    """Who has the chat. A STOP on another shipment counts too, so it is read from the list."""
+    if chat.replaced_at is not None:
+        return "replaced"
+    if chat.step == Step.OPTED_OUT.value or is_opted_out(s, ndr.account_id, phone_hash(box, ndr.customer_phone)):
+        return "opted_out"
+    return chat.control
 
 
 def _shipment(ndr: Ndr, language: str) -> _Shipment:
@@ -501,6 +604,7 @@ def _listing(filters: _Filters) -> Select:
             Conversation.step,
             Conversation.outcome,
             Conversation.no_reply_at,
+            Conversation.control,
             status.label("status"),
             last.label("last_at"),
             _handover().label("handover"),
@@ -559,10 +663,12 @@ def _status() -> ColumnElement[str]:
 
 def _needs_desk() -> ColumnElement[bool]:
     """A person has to look: the chat went to the desk, no reply came, a person took over, or a change is unsaved."""
+    # Nobody may write to a customer who said STOP, so a taken-over chat has nothing left to do then.
+    taken_over = and_(Conversation.control == CONTROL_DESK, Conversation.step != Step.OPTED_OUT.value)
     return or_(
         Conversation.step == Step.WITH_DESK.value,
         Conversation.no_reply_at.is_not(None),
-        Conversation.control == CONTROL_DESK,
+        taken_over,
         _unsaved(),
     )
 
@@ -624,9 +730,11 @@ def _status_text(item: Row) -> str:
 
 
 def _desk_reason(item: Row) -> str:
-    """The most urgent reason first: an unsaved change, then a silent customer, then the last handover."""
+    """The most urgent reason first: an unsaved change, a takeover, a silent customer, then the last handover."""
     if item.unsaved:
         return "a change is not saved in the TMS"
+    if item.control == CONTROL_DESK:
+        return "taken over"
     if item.no_reply_at is not None:
         return "no reply"
     return item.handover or ""

@@ -19,6 +19,9 @@
   <main>
     <p><a href="/console">All chats</a></p>
     <h2>{{ chat.shipment.awb }}</h2>
+    {% if refused %}
+    <p class="error" role="alert" data-answer="{{ refused.answer }}">{{ refused.problem }}</p>
+    {% endif %}
     <dl class="shipment">
       <dt>Customer</dt><dd>{{ chat.shipment.customer }}</dd>
       <dt>Phone</dt><dd>{{ chat.shipment.phone }}</dd>
@@ -31,9 +34,35 @@
       <dt>Failed attempt (IST)</dt><dd>{{ chat.shipment.attempted }}</dd>
     </dl>
 
-    <div id="live" hx-get="{{ chat.poll }}" hx-trigger="every 5s" hx-swap="innerHTML">
+    <div id="live" hx-get="{{ chat.path }}/live" hx-trigger="every 5s" hx-swap="innerHTML">
       {% include "console_live.html" %}
     </div>
+
+    {# Outside the part that reloads, or what is typed would be lost every 5 seconds. #}
+    {% if chat.control == "bot" %}
+    <form class="actions" method="post" action="{{ chat.path }}/takeover">
+      <button type="submit">Take over</button>
+    </form>
+    {% elif chat.control == "desk" %}
+    <form class="reply" method="post" action="{{ chat.path }}/messages">
+      <p>No discounts, refunds or free delivery.</p>
+      <label>Message to the customer
+        <textarea name="text" rows="4" maxlength="{{ limit }}">{{ refused.typed if refused else "" }}</textarea>
+      </label>
+      <button type="submit">Send</button>
+    </form>
+    <div class="actions">
+      <form method="post" action="{{ chat.path }}/release">
+        <button type="submit">Hand back to the bot</button>
+      </form>
+      <form method="post" action="{{ chat.path }}/close">
+        <button type="submit">Close without a result</button>
+      </form>
+      <form method="post" action="{{ chat.path }}/opt-out">
+        <button type="submit">Customer asked to stop</button>
+      </form>
+    </div>
+    {% endif %}
   </main>
 </body>
 </html>

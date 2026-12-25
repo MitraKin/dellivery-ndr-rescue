@@ -234,3 +234,38 @@ td.empty {
   color: #4b5563;
   overflow-wrap: anywhere;
 }
+
+/* Who has the chat, and what the desk can do with it. */
+.control {
+  font-weight: 600;
+}
+
+.reply {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.reply p {
+  margin: 0;
+}
+
+.reply label {
+  align-self: stretch;
+}
+
+textarea {
+  padding: 6px 8px;
+  border: 1px solid #9aa5b1;
+  border-radius: 4px;
+  font: inherit;
+  resize: vertical;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
