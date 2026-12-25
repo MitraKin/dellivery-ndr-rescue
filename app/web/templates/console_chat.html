@@ -19,8 +19,16 @@
   <main>
     <p><a href="/console">All chats</a></p>
     <h2>{{ chat.shipment.awb }}</h2>
-    {% if refused %}
-    <p class="error" role="alert" data-answer="{{ refused.answer }}">{{ refused.problem }}</p>
+    {% macro answer() %}
+    <p class="{{ 'saved' if pressed.saved else 'error' }}" role="alert" data-answer="{{ pressed.answer }}">{{ pressed.words }}</p>
+    {% endmacro %}
+    {# With a reply box, the page scrolls down to it, so the answer is shown there instead. #}
+    {% if pressed and chat.control != "desk" %}
+    {{ answer() }}
+    {# The box is gone if a colleague handed the chat back, so the words are shown to be copied. #}
+    {% if pressed.typed %}
+    <p class="typed">{{ pressed.typed }}</p>
+    {% endif %}
     {% endif %}
     <dl class="shipment">
       <dt>Customer</dt><dd>{{ chat.shipment.customer }}</dd>
@@ -46,8 +54,11 @@
     {% elif chat.control == "desk" %}
     <form class="reply" method="post" action="{{ chat.path }}/messages">
       <p>No discounts, refunds or free delivery.</p>
+      {% if pressed %}
+      {{ answer() }}
+      {% endif %}
       <label>Message to the customer
-        <textarea name="text" rows="4" maxlength="{{ limit }}">{{ refused.typed if refused else "" }}</textarea>
+        <textarea name="text" rows="4" autofocus maxlength="{{ limit }}">{{ pressed.typed if pressed else "" }}</textarea>
       </label>
       <button type="submit">Send</button>
     </form>
@@ -62,6 +73,45 @@
         <button type="submit">Customer asked to stop</button>
       </form>
     </div>
+
+    <h3>Save a result in the TMS</h3>
+    {% if chat.booked %}
+    <p data-booked>A delivery or a return is already booked or on its way, so nothing else can be saved.</p>
+    {% else %}
+    <div class="results">
+      <form method="post" action="{{ chat.path }}/result">
+        <input type="hidden" name="action" value="reattempt">
+        <label>Day
+          <select name="date">
+            {% for value, label in chat.days %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+          </select>
+        </label>
+        <label>Slot
+          <select name="slot">
+            {% for slot in slots %}<option value="{{ slot.value }}">{{ slot.value | capitalize }}</option>{% endfor %}
+          </select>
+        </label>
+        <button type="submit">Book the delivery</button>
+      </form>
+      <form method="post" action="{{ chat.path }}/result">
+        <input type="hidden" name="action" value="address">
+        <label>House number and street <input type="text" name="line1" required></label>
+        <label>Landmark <input type="text" name="landmark" required></label>
+        <label>City <input type="text" name="city" required></label>
+        <label>Pincode <input type="text" name="pincode" inputmode="numeric" maxlength="6" required></label>
+        <button type="submit">Change the address</button>
+      </form>
+      <form method="post" action="{{ chat.path }}/result">
+        <input type="hidden" name="action" value="prepaid">
+        <button type="submit">Switch to online payment</button>
+      </form>
+      <form method="post" action="{{ chat.path }}/result">
+        <input type="hidden" name="action" value="rto">
+        <label class="tick"><input type="checkbox" name="sure" value="yes" required> Are you sure?</label>
+        <button type="submit">Return the order</button>
+      </form>
+    </div>
+    {% endif %}
     {% endif %}
   </main>
 </body>

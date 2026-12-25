@@ -115,6 +115,8 @@ PAYLOAD_MODELS: dict[WriteAction, type[_Payload]] = {
     WriteAction.OPT_OUT: NoFieldsPayload,
 }
 
+# After one of these, nothing else may change: the courier would come twice or go somewhere else.
+BOOKING_ACTIONS = (WriteAction.REATTEMPT, WriteAction.RTO)
 ONE_PER_NDR = {WriteAction.RTO, WriteAction.PREPAID, WriteAction.OPT_OUT}
 UNFINISHED = (WriteStatus.PENDING.value, WriteStatus.SENT.value)
 
@@ -150,8 +152,19 @@ class WriteQueue:
         self._budget_seconds = budget_seconds
         self._desk_alert_seconds = desk_alert_seconds
 
-    def enqueue(self, ndr_pk: int, action: WriteAction, payload: dict, source: WriteSource = WriteSource.BOT) -> int:
-        """Save a write with a new key and return its id. Returns an existing id if it already covers this change."""
+    def enqueue(
+        self,
+        ndr_pk: int,
+        action: WriteAction,
+        payload: dict,
+        source: WriteSource = WriteSource.BOT,
+        *,
+        one_booking: bool = False,
+    ) -> int:
+        """Save a write with a new key and return its id. Returns an existing id if it already covers this change.
+
+        `one_booking` refuses every change once the NDR has a booking or a return that the TMS has not refused.
+        """
         details = _checked_payload(action, payload)
         with self._sessions.begin() as session:
             _lock_ndr(session, ndr_pk)
@@ -162,6 +175,9 @@ class WriteQueue:
                     .order_by(TmsWrite.id)
                 )
             )
+            # Only inside the NDR's lock can two people pressing at once be told apart.
+            if one_booking and any(write.action in BOOKING_ACTIONS for write in live):
+                raise AlreadyBooked("A booking or a return already exists for this NDR")
             covering_id = _existing_write_id(live, action, details, source)
             if covering_id is not None:
                 return covering_id

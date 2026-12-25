@@ -6,7 +6,7 @@ and the row lock is always the first statement of a transaction.
 
 import logging
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
@@ -30,7 +30,7 @@ from app.agent.chats import (
     state_of,
 )
 from app.agent.decide import Decision, Reading, Reply, SaveResult, decide, report
-from app.agent.desk import Desk, DeskAnswer
+from app.agent.desk import Desk, DeskAnswer, SaveAnswer
 from app.agent.opening import Opener, Started
 from app.agent.optouts import add_opt_out, is_opted_out, phone_hash
 from app.agent.outreach import OPEN_STATUS, FollowUps, Outreach
@@ -193,6 +193,11 @@ class ConversationEngine:
             release_turn=self._release_turn,
             answer_through=self._answer_through,
             send_opt_out=self._send_opt_out,
+            saver=self._saver,
+            queue=queue,
+            pincode_ok=self._pincode_ok,
+            mark_opted_out=self._mark_opted_out,
+            tms_timeout_seconds=tms_timeout_seconds,
         )
 
     def start(self, account_id: int, awb: str) -> Started:
@@ -274,6 +279,11 @@ class ConversationEngine:
     def opt_out_for(self, conversation_id: int) -> DeskAnswer:
         """The customer asked the desk to stop: same as STOP, with no message to the customer."""
         return self._desk.opt_out_for(conversation_id)
+
+    def save_by_hand(self, conversation_id: int, action: str, details: Mapping[str, str]) -> SaveAnswer:
+        """A person saves in the TMS what the customer agreed with them. Nothing is sent to the customer."""
+        cleaned = {name: _clean(value) for name, value in details.items()}
+        return self._desk.save_by_hand(conversation_id, action, cleaned)
 
     def follow_up(self, deadline: datetime) -> FollowUps:
         """Scheduled work: remind silent customers once, then mark their chats for the desk."""

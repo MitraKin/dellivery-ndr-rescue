@@ -301,3 +301,37 @@ textarea {
   flex-wrap: wrap;
   gap: 8px;
 }
+
+/* Saving a result by hand. */
+.saved {
+  color: #1a6b35;
+  font-weight: 600;
+}
+
+.typed {
+  padding: 8px 12px;
+  background: #fff;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.results {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.results form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px;
+  background: #fff;
+}
+
+.results .tick {
+  flex-direction: row;
+  align-items: center;
+}

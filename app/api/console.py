@@ -2,14 +2,14 @@
 
 The pages only read the database. The list is built with three queries at most, however many chats
 there are, and a chat's page with four. The desk's buttons go to the engine, which decides again on
-every press, because the page they were pressed on may be old.
+every press, because the page they were pressed on may be old. Saving a result by hand is one of them.
 """
 
 import hmac
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlencode
@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.routing import APIRoute
 from jinja2 import Environment, FileSystemLoader
+from pydantic import BaseModel
 from sqlalchemy import ColumnElement, Select, and_, case, func, or_, select
 from sqlalchemy.engine import Row
 from sqlalchemy.orm import Session
@@ -41,6 +42,7 @@ from app.agent.chats import (
 )
 from app.agent.desk import MESSAGE_LIMIT, DeskAnswer
 from app.agent.optouts import is_opted_out, phone_hash
+from app.agent.readers import check_day
 from app.agent.types import Outcome, Step
 from app.api.chat import HEADERS
 from app.clock import IST
@@ -49,12 +51,15 @@ from app.metrics import Figures, Scope, figures, period_start
 from app.security import SecretBox
 from app.tms.intake import NDR_RECEIVED
 from app.tms.writes import (
+    BOOKING_ACTIONS,
     WRITE_CONFIRMED,
     WRITE_DELAYED,
     WRITE_NEEDS_DESK,
     WRITE_REJECTED,
     WRITE_REQUESTED,
     WRITE_SENT,
+    Slot,
+    WriteAction,
     WriteStatus,
 )
 
@@ -116,6 +121,16 @@ _CONTROL_TEXT = {
     CONTROL_BOT: "The bot has this chat.",
     CONTROL_DESK: "A person has this chat. The bot is silent.",
 }
+# What a saved result led to. These two show the page as a success.
+_SAVED_TEXT = {
+    DeskAnswer.DONE: "Saved in the TMS. Check the message in the box, then send it to the customer.",
+    DeskAnswer.STILL_SAVING: "Still saving. Don't enter it again: the system keeps trying.",
+}
+# The fields each result needs. Anything else in the form is left out.
+_RESULT_FIELDS = {
+    WriteAction.REATTEMPT: ("date", "slot"),
+    WriteAction.ADDRESS: ("line1", "landmark", "city", "pincode"),
+}
 # Why a press changed nothing. NOT_FOUND has no sentence: it is our 404 page.
 _REFUSED_TEXT = {
     DeskAnswer.REPLACED: "A newer chat exists for this shipment. Nothing was changed.",
@@ -125,6 +140,11 @@ _REFUSED_TEXT = {
     DeskAnswer.TOO_LONG: f"The message is longer than {MESSAGE_LIMIT:,} characters. It was not sent.",
     DeskAnswer.BUSY: "The bot is busy or a change is still being saved. Try again in a moment.",
     DeskAnswer.UNCLEAR: "The result of a change is not clear. Check it in the TMS first, then close the chat.",
+    DeskAnswer.BAD_DETAILS: "Something is missing or wrong in what you entered. Nothing was saved.",
+    DeskAnswer.BAD_PINCODE: "We don't deliver to this pincode. Nothing was saved.",
+    DeskAnswer.TMS_DOWN: "The TMS could not be reached. Nothing was saved. Try again in a moment.",
+    DeskAnswer.ALREADY_ARRANGED: "A delivery or a return is already arranged. Nothing was saved.",
+    DeskAnswer.REFUSED: "The TMS refused the change. Nothing was saved.",
 }
 # Cookies and addresses come from outside. Python refuses to turn thousands of digits into a number.
 _DIGITS = re.compile(r"[0-9]{1,12}")
@@ -257,18 +277,38 @@ class _Detail:
     shipment: _Shipment
     messages: list[_Said]
     events: list[_Event]
+    # A booking or a return exists or is on its way, so no other result may be saved.
+    booked: bool
+    days: list[tuple[str, str]]
 
 
 @dataclass(frozen=True)
 class _Press:
-    """A button that changed nothing: why, and what was typed, so that it stays in the box."""
+    """What a press led to, when the page is shown again, and what belongs in the reply box."""
 
     answer: DeskAnswer
     typed: str
 
     @property
-    def problem(self) -> str:
-        return _REFUSED_TEXT[self.answer]
+    def saved(self) -> bool:
+        return self.answer in _SAVED_TEXT
+
+    @property
+    def words(self) -> str:
+        return _SAVED_TEXT[self.answer] if self.saved else _REFUSED_TEXT[self.answer]
+
+
+class _ResultForm(BaseModel):
+    """The result form. Every field may be missing, so that a wrong form gets our answer and never a 422."""
+
+    action: str = ""
+    date: str = ""
+    slot: str = ""
+    line1: str = ""
+    landmark: str = ""
+    city: str = ""
+    pincode: str = ""
+    sure: str = ""
 
 
 class _Refused(Exception):
@@ -458,6 +498,23 @@ def opt_out(request: Request, number: str) -> Response:
     return _press(request, number, request.app.state.engine.opt_out_for)
 
 
+@router.post("/console/conversations/{number}/result")
+def result(request: Request, number: str, form: Annotated[_ResultForm, Form()]) -> Response:
+    """Saves in the TMS what the customer agreed with a person."""
+    chat_id = _chat_id(number)
+    if chat_id is None:
+        return _render("not_found.html", status_code=404)
+    action = form.action
+    # A return without the tick is incomplete. No action says so, after the engine's own refusals.
+    if action == WriteAction.RTO and form.sure != "yes":
+        action = ""
+    details = {name: getattr(form, name) for name in _RESULT_FIELDS.get(action, ())}
+    saved = request.app.state.engine.save_by_hand(chat_id, action, details)
+    if saved.answer is DeskAnswer.NOT_FOUND:
+        return _render("not_found.html", status_code=404)
+    return _chat_page(request, number, "console_chat.html", _Press(saved.answer, saved.suggestion))
+
+
 def _press(request: Request, number: str, act: Callable[[int], DeskAnswer], typed: str = "") -> Response:
     """Does one button's work. Done goes back to the chat's page; a refusal shows it again and says why."""
     chat_id = _chat_id(number)
@@ -466,7 +523,7 @@ def _press(request: Request, number: str, act: Callable[[int], DeskAnswer], type
         return _render("not_found.html", status_code=404)
     if answer is DeskAnswer.DONE:
         return RedirectResponse(f"/console/conversations/{chat_id}", status_code=303, headers=HEADERS)
-    return _chat_page(request, number, "console_chat.html", refused=_Press(answer, typed))
+    return _chat_page(request, number, "console_chat.html", _Press(answer, typed))
 
 
 def _chat_id(number: str) -> int | None:
@@ -476,27 +533,29 @@ def _chat_id(number: str) -> int | None:
     return None
 
 
-def _chat_page(request: Request, number: str, template: str, refused: _Press | None = None) -> HTMLResponse:
+def _chat_page(request: Request, number: str, template: str, pressed: _Press | None = None) -> HTMLResponse:
     """A chat that doesn't exist, or a number that can't be one, is simply not found."""
     chat_id = _chat_id(number)
     detail = None
     if chat_id is not None:
         with request.app.state.sessions() as s:
-            detail = _detail(s, _box(request), chat_id)
+            detail = _detail(s, _box(request), chat_id, request.app.state.clock.now())
     if detail is None:
         return _render("not_found.html", status_code=404)
-    status_code = 200 if refused is None else 409
-    return _render(template, status_code, chat=detail, refused=refused, limit=MESSAGE_LIMIT)
+    status_code = 200 if pressed is None or pressed.saved else 409
+    return _render(template, status_code, chat=detail, pressed=pressed, limit=MESSAGE_LIMIT, slots=list(Slot))
 
 
-def _detail(s: Session, box: SecretBox, conversation_id: int) -> _Detail | None:
+def _detail(s: Session, box: SecretBox, conversation_id: int, now: datetime) -> _Detail | None:
     """Four queries. The timeline is the whole shipment's, but the messages are this chat's only."""
     found = s.execute(
-        select(Conversation, Ndr).join(Ndr, Ndr.id == Conversation.ndr_pk).where(Conversation.id == conversation_id)
+        select(Conversation, Ndr, _booked())
+        .join(Ndr, Ndr.id == Conversation.ndr_pk)
+        .where(Conversation.id == conversation_id)
     ).one_or_none()
     if found is None:
         return None
-    chat, ndr = found
+    chat, ndr, booked = found
     messages = s.scalars(select(Message).where(Message.conversation_id == chat.id).order_by(Message.id))
     events = s.scalars(select(TimelineEvent).where(TimelineEvent.ndr_pk == ndr.id).order_by(TimelineEvent.id))
     control = _control(s, box, chat, ndr)
@@ -507,7 +566,30 @@ def _detail(s: Session, box: SecretBox, conversation_id: int) -> _Detail | None:
         shipment=_shipment(ndr, chat.language),
         messages=[_said(message) for message in messages],
         events=[_event(event) for event in events],
+        booked=booked,
+        days=_bookable_days(now),
     )
+
+
+def _booked() -> ColumnElement[bool]:
+    """True if a booking or a return of this NDR exists that the TMS has not refused."""
+    return (
+        select(TmsWrite.id)
+        .where(
+            TmsWrite.ndr_pk == Ndr.id,
+            TmsWrite.action.in_([action.value for action in BOOKING_ACTIONS]),
+            TmsWrite.status != WriteStatus.REJECTED.value,
+        )
+        .exists()
+    )
+
+
+def _bookable_days(now: datetime) -> list[tuple[str, str]]:
+    """Today and the next 3 days, without those that can no longer be booked, as value and label."""
+    today = now.astimezone(IST).date()
+    days = [today + timedelta(days=ahead) for ahead in range(4)]
+    # With no slot, a day counts as long as its last slot is open.
+    return [(day.isoformat(), day.strftime("%A, %d %b")) for day in days if check_day(day, None, now).problem is None]
 
 
 def _control(s: Session, box: SecretBox, chat: Conversation, ndr: Ndr) -> str:

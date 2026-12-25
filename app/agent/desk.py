@@ -1,14 +1,17 @@
-"""What a person on the desk can do to a chat: take it over, write to the customer, hand it back or close it.
+"""What a person on the desk can do to a chat: take it over, write to the customer, save a result, hand it back
+or close it.
 
 Every press runs in short transactions that lock the chat's row first. The bot's turn is taken only when the bot
 must be quiet before the chat goes back to it, and the TMS and the AI are never called inside a transaction.
 The engine passes in the few steps that need them.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
 
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -24,21 +27,41 @@ from app.agent.chats import (
     lock_chat,
 )
 from app.agent.optouts import add_opt_out, is_opted_out, phone_hash
-from app.agent.types import Outcome, RescueRequest, Step
+from app.agent.outreach import OPEN_STATUS
+from app.agent.readers import check_day
+from app.agent.replies import ReplyKey, render
+from app.agent.saving import Saver
+from app.agent.types import Language, Outcome, RescueRequest, Step
 from app.clock import Clock
 from app.db.models import Conversation, Message, Ndr, TmsWrite
 from app.security import SecretBox
 from app.timeline import record
-from app.tms.writes import WriteAction, WriteSource, WriteStatus
+from app.tms.writes import (
+    PAYLOAD_MODELS,
+    AddressPayload,
+    AlreadyBooked,
+    ReattemptPayload,
+    WriteAction,
+    WriteBlocked,
+    WriteQueue,
+    WriteSource,
+    WriteStatus,
+)
 
 MESSAGE_LIMIT = 1000
 # Handing back makes the shipment older than the bot's own freshness limit, so the next yes reads it again.
 STALE_READ = timedelta(minutes=11)
 _UNFINISHED = (WriteStatus.PENDING, WriteStatus.SENT)
+# A fixed sentence, so nothing typed by anyone reaches the TMS as the reason.
+DESK_RETURN_REASON = "The desk confirmed the return with the customer"
 
 
 class DeskAnswer(StrEnum):
-    """What a press or a message led to. Only DONE changed anything."""
+    """What a press or a message led to.
+
+    Of the answers to a button or a message, only DONE changed anything. Saving a result can also leave a write
+    behind with STILL_SAVING, REFUSED or UNCLEAR, and remembers an opt-out it finds in the TMS.
+    """
 
     DONE = "done"
     NOT_FOUND = "not_found"
@@ -49,6 +72,30 @@ class DeskAnswer(StrEnum):
     TOO_LONG = "too_long"
     BUSY = "busy"
     UNCLEAR = "unclear"
+    BAD_DETAILS = "bad_details"
+    BAD_PINCODE = "bad_pincode"
+    TMS_DOWN = "tms_down"
+    ALREADY_ARRANGED = "already_arranged"
+    REFUSED = "refused"
+    STILL_SAVING = "still_saving"
+
+
+@dataclass(frozen=True)
+class SaveAnswer:
+    """What saving a result by hand led to, and the sentence the person may send if it was saved."""
+
+    answer: DeskAnswer
+    suggestion: str = ""
+
+
+@dataclass(frozen=True)
+class _Target:
+    """The shipment behind a chat that a result may be saved for."""
+
+    ndr_pk: int
+    account_id: int
+    awb: str
+    language: Language
 
 
 class Desk:
@@ -65,6 +112,11 @@ class Desk:
         release_turn: Callable[[int, datetime], None],
         answer_through: Callable[[int, int, datetime], None],
         send_opt_out: Callable[[int, datetime, WriteSource], None],
+        saver: Saver,
+        queue: WriteQueue,
+        pincode_ok: Callable[[int, str, datetime, datetime], bool | None],
+        mark_opted_out: Callable[[Session, Conversation, Ndr, datetime], None],
+        tms_timeout_seconds: float,
     ) -> None:
         self._sessions = sessions
         self._clock = clock
@@ -74,6 +126,12 @@ class Desk:
         self._release_turn = release_turn
         self._answer_through = answer_through
         self._send_opt_out = send_opt_out
+        self._saver = saver
+        self._queue = queue
+        self._pincode_ok = pincode_ok
+        self._mark_opted_out = mark_opted_out
+        # A request that has started can run this long past its deadline, so ours end this much earlier.
+        self._overrun = timedelta(seconds=tms_timeout_seconds)
 
     def take_over(self, conversation_id: int) -> DeskAnswer:
         """The bot is silent from now on. A second press changes nothing."""
@@ -133,6 +191,116 @@ class Desk:
             ndr_pk = ndr.id
         self._send_opt_out(ndr_pk, self._deadline(), WriteSource.DESK)
         return DeskAnswer.DONE
+
+    def save_by_hand(self, conversation_id: int, action: str, details: Mapping[str, str]) -> SaveAnswer:
+        """Save in the TMS what the customer agreed with a person. Never a second booking, and no message is sent."""
+        deadline = self._deadline()
+        target = self._saving_target(conversation_id)
+        if isinstance(target, DeskAnswer):
+            return SaveAnswer(target)
+        checked = self._checked_details(action, details)
+        if checked is None:
+            return SaveAnswer(DeskAnswer.BAD_DETAILS)
+        kind, payload = checked
+        refused = self._check_with_tms(conversation_id, target, payload, deadline)
+        if refused is not None:
+            return SaveAnswer(refused)
+        # The TMS took time, so a colleague or the customer may have changed things.
+        target = self._saving_target(conversation_id)
+        if isinstance(target, DeskAnswer):
+            return SaveAnswer(target)
+        try:
+            write_id = self._queue.enqueue(
+                target.ndr_pk, kind, payload.model_dump(mode="json"), WriteSource.DESK, one_booking=True
+            )
+        except (AlreadyBooked, WriteBlocked):
+            return SaveAnswer(DeskAnswer.ALREADY_ARRANGED)
+        status = self._queue.process(write_id, deadline=deadline - self._overrun)
+        if status is WriteStatus.CONFIRMED:
+            return SaveAnswer(DeskAnswer.DONE, self._suggest(conversation_id, target, kind, payload, deadline))
+        if status is WriteStatus.REJECTED:
+            return SaveAnswer(DeskAnswer.REFUSED)
+        if status is WriteStatus.NEEDS_DESK:
+            return SaveAnswer(DeskAnswer.UNCLEAR)
+        return SaveAnswer(DeskAnswer.STILL_SAVING)
+
+    # Saving a result by hand
+
+    def _saving_target(self, conversation_id: int) -> _Target | DeskAnswer:
+        """The shipment to save for, or why nothing may be saved for this chat now."""
+        with self._sessions() as s:
+            conv = s.get(Conversation, conversation_id)
+            refused = self._refusal(s, conv, need_desk=True)
+            if refused is not None:
+                return refused
+            if conv.step == Step.SAVING.value:
+                return DeskAnswer.BUSY
+            ndr = s.get(Ndr, conv.ndr_pk)
+            return _Target(ndr.id, ndr.account_id, ndr.awb, Language(conv.language))
+
+    def _checked_details(self, action: str, details: Mapping[str, str]) -> tuple[WriteAction, BaseModel] | None:
+        """The action and its checked details, or None if something is missing or wrong."""
+        try:
+            kind = WriteAction(action)
+            # An opt-out has its own button, which also puts the customer on our list.
+            if kind is WriteAction.OPT_OUT:
+                return None
+            given = {"reason": DESK_RETURN_REASON} if kind is WriteAction.RTO else details
+            payload = PAYLOAD_MODELS[kind].model_validate(dict(given))
+        except ValueError:  # pydantic's ValidationError is one too
+            return None
+        now = self._clock.now()
+        if isinstance(payload, ReattemptPayload) and check_day(payload.date, payload.slot, now).problem is not None:
+            return None
+        return kind, payload
+
+    def _check_with_tms(
+        self, conversation_id: int, target: _Target, payload: BaseModel, deadline: datetime
+    ) -> DeskAnswer | None:
+        """Ask the TMS whether this can still be saved. None if it can."""
+        if isinstance(payload, AddressPayload):
+            limit = deadline - self._overrun
+            served = self._pincode_ok(target.account_id, payload.pincode, self._clock.now(), limit)
+            if served is None:
+                return DeskAnswer.TMS_DOWN
+            if not served:
+                return DeskAnswer.BAD_PINCODE
+        shipment = self._saver.read_shipment(target.account_id, target.awb, deadline)
+        if shipment is None:
+            return DeskAnswer.TMS_DOWN
+        if shipment.opted_out:
+            self._remember_opt_out(conversation_id)
+            return DeskAnswer.OPTED_OUT
+        return None if shipment.status == OPEN_STATUS else DeskAnswer.ALREADY_ARRANGED
+
+    def _remember_opt_out(self, conversation_id: int) -> None:
+        """The TMS already has this customer's opt-out, so we put them on our list too."""
+        with self._sessions.begin() as s:
+            conv = _lock(s, conversation_id)
+            self._mark_opted_out(s, conv, s.get(Ndr, conv.ndr_pk), self._clock.now())
+
+    def _suggest(
+        self, conversation_id: int, target: _Target, kind: WriteAction, payload: BaseModel, deadline: datetime
+    ) -> str:
+        """Our own sentence about the saved result, in the chat's language."""
+        if isinstance(payload, ReattemptPayload):
+            return render(target.language, ReplyKey.SAVED_BOOKING, date=payload.date, slot=payload.slot)
+        if kind is WriteAction.ADDRESS:
+            return render(target.language, ReplyKey.SAVED_ADDRESS)
+        if kind is WriteAction.RTO:
+            return render(target.language, ReplyKey.SAVED_RETURN)
+        link = self._saver.payment_link(target.account_id, target.awb, deadline)
+        if link is not None:
+            return render(target.language, ReplyKey.SAVED_PREPAID, link=link)
+        self._owe_link(conversation_id)
+        return render(target.language, ReplyKey.SAVED_PREPAID_NO_LINK)
+
+    def _owe_link(self, conversation_id: int) -> None:
+        """The bot sends the link once it has the chat again. Never for a chat closed in the meantime."""
+        with self._sessions.begin() as s:
+            conv = _lock(s, conversation_id)
+            if conv.outcome != Outcome.CLOSED_BY_DESK.value:
+                conv.link_owed = True
 
     # Helpers
 
