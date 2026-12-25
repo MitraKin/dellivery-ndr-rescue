@@ -24,6 +24,8 @@ def _require_hooks(request: Request) -> None:
 router = APIRouter(prefix="/api/eval/conversations", dependencies=[Depends(_require_hooks)])
 
 _NotBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+# The same length as the shipment number column in the database.
+_MAX_AWB = 100
 # The key goes into an HTTP header, which holds only visible ASCII. Anything else would crash the request.
 _ApiKey = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[!-~]+$")]
 
@@ -92,6 +94,10 @@ async def _read[Body: BaseModel](request: Request, model: type[Body]) -> Body:
 
 
 def _start(state: State, body: _StartBody) -> Started:
+    # Checked before the database or the TMS is asked. No real shipment number is this long, and
+    # a longer one would fail later with a server error.
+    if len(body.awb) > _MAX_AWB:
+        raise HTTPException(status_code=404, detail="No such shipment")
     try:
         return state.engine.start(state.account_for(body.tms_api_key), body.awb)
     except NdrNotFound:
