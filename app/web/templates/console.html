@@ -19,6 +19,7 @@
   <main>
     <form class="filters" method="get" action="/console">
       <input type="hidden" name="status" value="{{ filters.status }}">
+      <input type="hidden" name="period" value="{{ filters.period }}">
       <label>Brand
         <select name="brand">
           <option value="">All brands</option>
@@ -48,6 +49,9 @@
       </label>
       <button type="submit">Show</button>
     </form>
+
+    {# The figures load by themselves, so that the list stays quick. #}
+    <section id="metrics" hx-get="{{ filters.query('/console/metrics') }}" hx-trigger="load, every 60s" hx-swap="innerHTML"></section>
 
     {# The list asks for itself again with the same filters. Filters are applied by a full page load. #}
     <section id="board" hx-get="{{ board.poll }}" hx-trigger="every 5s" hx-swap="innerHTML">

@@ -74,14 +74,16 @@ label {
   margin-bottom: 16px;
 }
 
-.tabs {
+.tabs,
+.periods {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 8px;
 }
 
-.tabs a {
+.tabs a,
+.periods a {
   padding: 6px 12px;
   border: 1px solid #9aa5b1;
   border-radius: 999px;
@@ -90,7 +92,8 @@ label {
   text-decoration: none;
 }
 
-.tabs a[aria-current="page"] {
+.tabs a[aria-current="page"],
+.periods a[aria-current="page"] {
   border-color: #1f3a4d;
   background: #1f3a4d;
   color: #fff;
@@ -122,6 +125,35 @@ td {
 th {
   background: #eef1f4;
   font-size: 13px;
+}
+
+/* The rescue figures. */
+.figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+}
+
+.figures div {
+  padding: 8px 12px;
+  background: #fff;
+}
+
+.figures dt,
+.note {
+  color: #4b5563;
+  font-size: 13px;
+}
+
+.figures dd {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.note {
+  margin: 6px 0 16px;
 }
 
 /* Desk rows have a thick red edge and bold text, so they stand out without colour alone. */

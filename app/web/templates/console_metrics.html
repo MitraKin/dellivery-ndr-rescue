@@ -1,0 +1,14 @@
+<nav class="periods" aria-label="Period">
+  {% for label, href, active in periods %}
+  <a href="{{ href }}"{% if active %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+<dl class="figures">
+  {% for figure in figures %}
+  <div>
+    <dt>{{ figure.label }}</dt>
+    <dd data-metric="{{ figure.name }}" data-value="{{ figure.value }}">{{ figure.shown }}</dd>
+  </div>
+  {% endfor %}
+</dl>
+<p class="note">AI only, without messages, hosting and desk time. The TMS shows bookings, not deliveries.</p>

@@ -45,6 +45,7 @@ from app.agent.types import Outcome, Step
 from app.api.chat import HEADERS
 from app.clock import IST
 from app.db.models import Conversation, Message, Ndr, TimelineEvent, TmsWrite
+from app.metrics import Figures, Scope, figures, period_start
 from app.security import SecretBox
 from app.tms.intake import NDR_RECEIVED
 from app.tms.writes import (
@@ -70,6 +71,8 @@ STATUS_TABS = {
     "returned": "Returned",
     "closed": "Closed",
 }
+PERIODS = {"today": "Today", "7d": "Last 7 days", "all": "All time"}
+DEFAULT_PERIOD = "7d"
 LANGUAGES = {"en": "English", "hi": "Hindi", "hinglish": "Hinglish", "ta": "Tamil"}
 REASON_LABELS = {
     "CUSTOMER_NOT_REACHABLE": "Customer not reachable",
@@ -141,9 +144,10 @@ class _Filters:
     language: str = ""
     awb: str = ""
     page: int = 1
+    period: str = DEFAULT_PERIOD
 
     def query(self, path: str = "/console", **changes: str | int) -> str:
-        """An address for these filters with the changes made. Empty values and page 1 are left out."""
+        """An address for these filters with the changes made. Empty values, page 1 and 7 days are left out."""
         values = replace(self, **changes)
         pairs = [
             ("status", values.status),
@@ -152,6 +156,7 @@ class _Filters:
             ("language", values.language),
             ("awb", values.awb),
             ("page", str(values.page) if values.page > 1 else ""),
+            ("period", values.period if values.period != DEFAULT_PERIOD else ""),
         ]
         encoded = urlencode([(name, value) for name, value in pairs if value])
         return f"{path}?{encoded}" if encoded else path
@@ -194,6 +199,16 @@ class _Board:
     poll: str
     prev_href: str | None
     next_href: str | None
+
+
+@dataclass(frozen=True)
+class _Figure:
+    """One rescue figure: its code name, its plain value and what the desk reads."""
+
+    name: str
+    label: str
+    value: str
+    shown: str
 
 
 @dataclass(frozen=True)
@@ -388,6 +403,18 @@ def rows(request: Request) -> HTMLResponse:
     return _render("console_rows.html", filters=filters, board=board)
 
 
+@router.get("/console/metrics")
+def metrics(request: Request) -> HTMLResponse:
+    """Only the rescue figures. They load by themselves, so that the list stays at its three queries."""
+    filters = _filters(request.query_params)
+    since = period_start(filters.period, request.app.state.clock.now())
+    scope = Scope(since, filters.brand, filters.reason, filters.language)
+    with request.app.state.sessions() as s:
+        found = figures(s, scope)
+    periods = [(label, filters.query(period=key, page=1), filters.period == key) for key, label in PERIODS.items()]
+    return _render("console_metrics.html", periods=periods, figures=_figure_texts(found))
+
+
 @router.get("/console/conversations/{number}")
 def conversation(request: Request, number: str) -> HTMLResponse:
     """One chat: the shipment, the messages and the shipment's timeline."""
@@ -522,9 +549,31 @@ def _when(moment: datetime) -> str:
     return moment.astimezone(IST).strftime("%d %b %Y, %H:%M")
 
 
+def _figure_texts(found: Figures) -> list[_Figure]:
+    """The figures as the page shows them."""
+
+    def share(count: int) -> str:
+        return f"{count} ({round(100 * count / found.contacted)}%)" if found.contacted else str(count)
+
+    def number(name: str, label: str, value: object, shown: str) -> _Figure:
+        return _Figure(name, label, "", "not known") if value is None else _Figure(name, label, str(value), shown)
+
+    failure, message, cost = found.minutes_from_failure, found.minutes_from_message, found.cost_per_rescue
+    return [
+        number("contacted", "Contacted", found.contacted, str(found.contacted)),
+        number("replied", "Replied", found.replied, share(found.replied)),
+        number("resolved", "Resolved", found.resolved, str(found.resolved)),
+        number("rescued", "Rescues booked", found.rescued, share(found.rescued)),
+        number("minutes_from_failure", "Time from failed delivery", failure, f"{failure} min"),
+        number("minutes_from_message", "Time from our first message", message, f"{message} min"),
+        number("cost_per_rescue", "AI cost per rescue", cost, f"₹{cost}"),
+    ]
+
+
 def _filters(params: QueryParams) -> _Filters:
     """Reads the address. A strange status or page is treated as not given, never as an error."""
     status = params.get("status", "")
+    period = params.get("period", "")
     return _Filters(
         status=status if status in STATUS_TABS else "",
         brand=_text(params, "brand"),
@@ -532,6 +581,7 @@ def _filters(params: QueryParams) -> _Filters:
         language=_text(params, "language"),
         awb=_text(params, "awb"),
         page=_page(params.get("page", "")),
+        period=period if period in PERIODS else DEFAULT_PERIOD,
     )
 
 
