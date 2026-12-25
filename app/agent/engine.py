@@ -30,6 +30,7 @@ from app.agent.chats import (
     state_of,
 )
 from app.agent.decide import Decision, Reading, Reply, SaveResult, decide, report
+from app.agent.desk import Desk, DeskAnswer
 from app.agent.opening import Opener, Started
 from app.agent.optouts import add_opt_out, is_opted_out, phone_hash
 from app.agent.outreach import OPEN_STATUS, FollowUps, Outreach
@@ -48,7 +49,7 @@ from app.timeline import record
 from app.tms.client import TmsClient
 from app.tms.errors import TmsError
 from app.tms.intake import NdrIntake
-from app.tms.writes import WriteAction, WriteQueue, WriteStatus
+from app.tms.writes import WriteAction, WriteQueue, WriteSource, WriteStatus
 
 MAX_CHARACTERS = 1000
 MAX_CUSTOMER_MESSAGES = 30
@@ -183,6 +184,16 @@ class ConversationEngine:
             reminder_minutes=self._reminder_minutes,
             desk_minutes=self._desk_minutes,
         )
+        self._desk = Desk(
+            sessions=sessions,
+            clock=clock,
+            box=box,
+            turn_budget_seconds=turn_budget_seconds,
+            take_turn=self._take_turn,
+            release_turn=self._release_turn,
+            answer_through=self._answer_through,
+            send_opt_out=self._send_opt_out,
+        )
 
     def start(self, account_id: int, awb: str) -> Started:
         """Open a chat for one NDR, unless a person already controls its current chat."""
@@ -241,6 +252,28 @@ class ConversationEngine:
                 # Only the type: the message or traceback could hold customer data.
                 _log.error("Conversation %d could not be settled: %s", conversation_id, type(error).__name__)
         return handled
+
+    # The desk: a person on the ops console. The rules are in desk.py.
+
+    def take_over(self, conversation_id: int) -> DeskAnswer:
+        """A person takes the chat over. The bot is silent from then on."""
+        return self._desk.take_over(conversation_id)
+
+    def say_as_desk(self, conversation_id: int, text: str) -> DeskAnswer:
+        """A person writes to the customer through the chat."""
+        return self._desk.say(conversation_id, _clean(text))
+
+    def hand_back(self, conversation_id: int) -> DeskAnswer:
+        """A person gives the chat back to the bot."""
+        return self._desk.hand_back(conversation_id)
+
+    def close_chat(self, conversation_id: int) -> DeskAnswer:
+        """A person closes the chat without a result, and the bot says nothing more."""
+        return self._desk.close(conversation_id)
+
+    def opt_out_for(self, conversation_id: int) -> DeskAnswer:
+        """The customer asked the desk to stop: same as STOP, with no message to the customer."""
+        return self._desk.opt_out_for(conversation_id)
 
     def follow_up(self, deadline: datetime) -> FollowUps:
         """Scheduled work: remind silent customers once, then mark their chats for the desk."""
@@ -391,12 +424,12 @@ class ConversationEngine:
         conv.closed_at = conv.closed_at or now
         record(s, ndr.id, CUSTOMER_OPTED_OUT, None, CUSTOMER, now)
 
-    def _send_opt_out(self, ndr_pk: int, deadline: datetime) -> None:
+    def _send_opt_out(self, ndr_pk: int, deadline: datetime, source: WriteSource = WriteSource.BOT) -> None:
         """Send the opt-out to the TMS. A request that has started can run past its deadline, so it ends early.
 
-        If the TMS is down, the write queue tries again later.
+        If the TMS is down, the write queue tries again later. `source` says who asked: the bot or the desk.
         """
-        write_id = self._queue.enqueue(ndr_pk, WriteAction.OPT_OUT, {})
+        write_id = self._queue.enqueue(ndr_pk, WriteAction.OPT_OUT, {}, source)
         self._queue.process(write_id, deadline=deadline - timedelta(seconds=self._tms_timeout_seconds))
 
     # The turn: one message at a time per chat

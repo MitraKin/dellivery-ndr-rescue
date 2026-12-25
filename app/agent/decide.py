@@ -110,7 +110,7 @@ def decide(state: State, reading: Reading, now: datetime) -> Decision:
     if settled is not None:
         return settled
     if state.step is Step.CLOSED:
-        if state.outcome is not Outcome.ABUSE:
+        if state.outcome not in _REOPENS:
             return _after_end(state, reading)
         state = _reopen(state)
     if _intent(reading) is Intent.ABUSE:
@@ -211,8 +211,11 @@ def _is_change_after_end(reading: Reading) -> bool:
     return reading.understanding is None and bool(reading.days or reading.slots)
 
 
+_REOPENS = (Outcome.ABUSE, Outcome.CLOSED_BY_DESK)
+
+
 def _reopen(state: State) -> State:
-    """A calm message after abuse starts the chat again with an empty request."""
+    """A message after abuse, or after the desk closed the chat, starts it again with an empty request."""
     return replace(state, step=Step.WAITING, request=RescueRequest(), asked_for=None, outcome=None)
 
 

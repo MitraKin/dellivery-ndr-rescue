@@ -19,7 +19,7 @@ class Language(StrEnum):
 
 
 class Step(StrEnum):
-    """Where a conversation is. Only OPTED_OUT is final. A chat closed after abuse can open again."""
+    """Where a conversation is. Only OPTED_OUT is final. A chat closed after abuse or by the desk can open again."""
 
     WAITING = "waiting"
     COLLECTING = "collecting"
@@ -49,6 +49,7 @@ class Outcome(StrEnum):
     ABUSE = "abuse"
     STOPPED_REPLYING = "stopped_replying"
     ALREADY_ARRANGED = "already_arranged"
+    CLOSED_BY_DESK = "closed_by_desk"
 
 
 class RescueRequest(BaseModel):

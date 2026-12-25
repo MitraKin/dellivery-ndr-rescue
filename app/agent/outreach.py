@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.agent.chats import (
     BOT,
     CONTROL_BOT,
+    DESK,
     HANDED_TO_DESK,
     REMINDER_SENT,
     lock_chat,
@@ -187,7 +188,7 @@ class Outreach:
             .join(Message, Message.conversation_id == Conversation.id)
             .where(
                 Message.id.in_(last_messages),
-                Message.sender == BOT,
+                Message.sender.in_((BOT, DESK)),
                 Conversation.step.in_(_WAITING_STEPS),
                 Conversation.control == CONTROL_BOT,
                 Conversation.replaced_at.is_(None),
@@ -228,7 +229,7 @@ class Outreach:
 
     def _due(self, conv: Conversation, last: Message, now: datetime) -> _Due | None:
         """Silence is counted from our last message, so a late run still gives the customer the full wait."""
-        if last.sender != BOT:
+        if last.sender not in (BOT, DESK):
             return None
         silent = now - last.created_at
         if (last.template or "").split(",")[0] == ReplyKey.REMINDER.value:

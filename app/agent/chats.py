@@ -10,6 +10,8 @@ CUSTOMER = "customer"
 BOT = "bot"
 CONTROL_BOT = "bot"
 CONTROL_DESK = "desk"
+# The sender of a message a person on the desk wrote.
+DESK = "desk"
 
 # Timeline events. The details hold intent, day, slot, date, outcome or a desk reason, never text.
 CONVERSATION_STARTED = "CONVERSATION_STARTED"
@@ -20,6 +22,8 @@ HANDED_TO_DESK = "HANDED_TO_DESK"
 CONVERSATION_CLOSED = "CONVERSATION_CLOSED"
 CUSTOMER_OPTED_OUT = "CUSTOMER_OPTED_OUT"
 REMINDER_SENT = "REMINDER_SENT"
+TAKEN_OVER = "TAKEN_OVER"
+HANDED_BACK = "HANDED_BACK"
 
 
 def may_speak(conv: Conversation) -> bool:
