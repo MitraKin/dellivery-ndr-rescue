@@ -82,7 +82,7 @@ The third reply holds the `conversation_id`. The customer's page is `$APP/chat/<
 **Known limits**
 
 - The channel is a web chat. Nothing is sent to a real phone.
-- Starting chats by itself is built, but switched off on the live app (`AUTO_START_HOURS=0`).
+- The live app starts chats by itself only for deliveries that failed in the last 9 hours (`AUTO_START_HOURS=9`), between 9 am and 9 pm. The desk starts older ones by hand.
 - The webhook endpoint is built, but not registered in the TMS. New failed deliveries are found by polling every 5 minutes.
 - The sandbox shows bookings, not deliveries. The console therefore says "rescues booked".
 - A customer who has no house number can't change the address with the bot. After two tries the desk takes over.
