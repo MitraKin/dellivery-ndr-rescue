@@ -168,14 +168,14 @@ Every push to `main` runs the tests on SQLite and PostgreSQL 17. If they pass, G
 
 ## AI usage log
 
-**In the product:** Claude Haiku 5.5 through Claude Code, with zero retention. It reads what a masked customer message means and returns fixed fields. It never writes a reply and never decides anything.
+**In the product:** Claude Haiku 5.5 through Command Code, with zero retention. It reads what a masked customer message means and returns fixed fields. It never writes a reply and never decides anything.
 
 **To build it:**
 
 | Work | How AI was used |
 |---|---|
-| Discovery and plans | Drafted by me after that fomatted with claude code . The decisions, such as host, AI provider, abuse rule and scope, were made by me |
+| Discovery and plans | Drafted with Claude Code from my decisions on host, AI provider, abuse rule and scope |
 | Tests | Written with Claude Code before the code of each day, then checked by planting mistakes in a throwaway version |
 | App code | Written by AI coding agents, one feature at a time, from a written brief. Seven features were built by Claude Haiku 5.5 subagents |
-| Review | Each feature was reviewed by me and fixed before I approved the push |
-| Documents | Drafted by Claude Code according to my plan , reviewed by me |
+| Review | Each feature was reviewed with Claude Code and fixed before I approved the push |
+| Documents | Drafted with Claude Code according to my plan, reviewed by me |
