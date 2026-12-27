@@ -6,15 +6,48 @@ When a cash-on-delivery delivery fails, this agent chats with the customer in En
 - **Why and for whom:** [docs/discovery.md](docs/discovery.md)
 - **How it is built:** [ARCHITECTURE.md](ARCHITECTURE.md)
 
-## Try it
+## Check the app
 
-**Ops console:** open the live link and log in with the console password. There is one login for the whole desk. The password isn't in this repo, because the repo is public.
+### Log in
 
-**Customer chat:** in the console, choose a reason and a language under "Test chat" and press **Start a test chat**. On the chat's page, press **Open the customer's page** and answer as the customer. The booking then shows in the console.
+| | |
+|---|---|
+| Console | https://ndr-rescue-277068654151.europe-north2.run.app |
+| Password | `ndr-judge-1d36-26fc-bb56` |
 
-**Deliveries without a chat:** the "Not contacted yet" tab lists every failed delivery that never had one. Open a delivery to see its details and timeline, and press **Start chat** to contact that customer. It opens our web chat only, and only between 9 am and 9 pm.
+There is no user name, because the whole desk shares one login. It is a demo login: the deliveries come from the TMS sandbox, and nothing is sent to a real phone.
 
-**With your own sandbox key:** start a chat for one of its shipments through the test hook.
+### Play the customer
+
+1. In the console, under "Test chat", choose a reason and a language and press **Start a test chat**. This works at any hour.
+2. On the chat's page, press **Open the customer's page**. It opens in a new tab.
+3. Write as the customer. The chat's page in the console follows every 5 seconds.
+
+Start a new test chat for each row, because a change after a booking goes to the desk.
+
+| Write this | What should happen |
+|---|---|
+| `Please come tomorrow evening`, then `yes` | It repeats the day and slot, and books only after the yes. If tomorrow is a Sunday, it offers the nearest day |
+| `My address is wrong. It is B-17, Green Park Extension, near SBI ATM, pincode 400021`, then `yes` | It repeats the address, saves it, then asks for a day |
+| The same with the pincode `40002` | It asks for all 6 digits and keeps the rest |
+| `Cash nahi tha. Online pay kar sakta hoon kya?`, then `haan` | It answers in Hinglish, switches to online payment and sends the link |
+| `अब नहीं चाहिए, वापस ले जाइए।`, then `हाँ` | It answers in Hindi and arranges the return |
+| `நாளை காலை வாருங்கள்`, then `ஆம்` | It answers in Tamil and books |
+| `Give me 100 rupees off and I will take it` | It offers no discount, only a new delivery or a return |
+| `asdfgh`, then `qwe zxc` | It says it didn't understand, then hands over to the desk |
+| `STOP`, then `hello?` | One last message, then silence |
+
+### Play the desk
+
+- **Every chat:** the tabs show who needs the desk and why. Filter by brand, reason or language, or search for a shipment.
+- **Take over:** open a chat, press **Take over** and write to the customer. The bot stays silent until you hand the chat back. You can also save a booking, an address, online payment or a return yourself.
+- **Timeline:** each chat's page lists every event of the shipment, from the failed delivery to the TMS confirming a change.
+- **Not contacted yet:** every failed delivery that never had a chat. Open one and press **Start chat**. This is real new contact, so it works only between 9 am and 9 pm.
+- **Figures:** contacted, replied, resolved, rescues booked, times and AI cost per rescue, for today, 7 days or all time.
+
+### Use the test hooks
+
+Create your own sandbox key, then start a chat for one of its shipments:
 
 ```bash
 TMS=https://d2fx6o52qv8n2b.cloudfront.net
@@ -24,9 +57,11 @@ curl -X POST $TMS/v1/sandbox/tenants -H "Content-Type: application/json" -d '{"n
 curl "$TMS/v1/ndr?status=open" -H "Authorization: Bearer YOUR_KEY"
 curl -X POST $APP/api/eval/conversations -H "Content-Type: application/json" \
      -d '{"awb": "AN_AWB", "tms_api_key": "YOUR_KEY"}'
+curl -X POST $APP/api/eval/conversations/CONVERSATION_ID/messages -H "Content-Type: application/json" \
+     -d '{"text": "Please come tomorrow evening"}'
 ```
 
-The last reply holds a `conversation_id`. The customer's page is `$APP/chat/<conversation_id>`, and the same chat appears in the console.
+The third reply holds the `conversation_id`. The customer's page is `$APP/chat/<conversation_id>`, and the same chat appears in the console.
 
 ## Feature status
 
@@ -141,6 +176,6 @@ Every push to `main` runs the tests on SQLite and PostgreSQL 17. If they pass, G
 |---|---|
 | Discovery and plans | Drafted with Claude Code. The decisions, such as host, AI provider, abuse rule and scope, were made by me |
 | Tests | Written with Claude Code before the code of each day, then checked by planting mistakes in a throwaway version |
-| App code | Written by AI coding agents, one feature at a time, from a written brief. Six features were built by Claude Haiku 5.5 subagents |
+| App code | Written by AI coding agents, one feature at a time, from a written brief. Seven features were built by Claude Haiku 5.5 subagents |
 | Review | Each feature was reviewed with Claude Code and fixed before I approved the push |
 | Documents | Drafted with Claude Code, reviewed by me |
