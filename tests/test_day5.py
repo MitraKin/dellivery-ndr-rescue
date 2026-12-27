@@ -1,6 +1,8 @@
-"""Day 5 test cases: the main address, the way to the customer's page, test chats, automatic chats and masking places.
+"""Day 5 test cases: the main address, the way to the customer's page, test chats, automatic chats, masking places
+and a customer who can't give a part of the address.
 
-These tests define what Day 5 must do. The designs are in features/day5/plan.md and 04-masking-places.md.
+These tests define what Day 5 must do. The designs are in features/day5: plan.md, 04-masking-places.md
+and 05-no-house-number.md.
 Time is simulated. Nothing here calls the real TMS or the real AI. All names and addresses are invented.
 """
 
@@ -14,12 +16,18 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, func, select
 
+from app.agent.address import AddressParts
+from app.agent.decide import Reading
+from app.agent.types import Ask, RescueRequest, Step
 from app.db.models import AiCall, Conversation, Message, Ndr
 from app.llm.masking import MaskedText, mask
+from app.llm.schemas import DayWord, Intent
 from tests.fake_tms.server import FakeTms, Fault
 from tests.test_day2 import (
+    EVENING,
     KNOWN,
     PERSON,
+    SAVED_ADDRESS,
     TOMORROW_EVENING,
     TUE,
     WED,
@@ -27,8 +35,12 @@ from tests.test_day2 import (
     FakeClock,
     at,
     build,
+    decided,
+    heard,
+    keys,
     open_chat,
     sample_turns,
+    state,
 )
 
 PASSWORD = "desk-password-நுழை"
@@ -686,3 +698,149 @@ class TestPlacesInAChat:
             open_chat(console, reason_code="ADDRESS_ISSUE").say(text)
         assert caplog.text
         assert got_through(["shanti", "andheri", "lokhandwala", "rose garden"], caplog.text) == []
+
+
+# ---------------------------------------------------------------------------
+# Feature 5. A customer who can't give a part of the address
+# ---------------------------------------------------------------------------
+
+NO_ANSWER_REASON = "address question not answered twice in a row"
+# Two ways to talk about the address without giving a part of it.
+NO_PART = [heard(Intent.CHANGE_ADDRESS), Reading(address_unclear=True)]
+ASKED = {Ask.LINE1: "ask_line1", Ask.LANDMARK: "ask_landmark", Ask.PINCODE: "ask_pincode", Ask.CITY: "ask_city"}
+
+# (a first message, then two replies without a house number). The first message only starts the question.
+STUCK_CHATS = {
+    "en": ("my address is wrong", "Shanti Niwas", "there is no house number"),
+    "hinglish": ("mera address galat hai", "Shanti Niwas", "ghar ka number nahi hai"),
+    "hi": ("पता गलत है", "शांति निवास", "मकान नंबर नहीं है"),
+    "ta": ("முகவரி தவறு", "சாந்தி நிவாஸ்", "வீட்டு எண் இல்லை"),
+}
+
+
+def asking(part, unclear_count=0):
+    """The state after we asked for this part. The other parts are already there."""
+    request = RescueRequest(address_wanted=True, **SAVED_ADDRESS | {part.value: None})
+    return state(Step.COLLECTING, request, asked_for=part, unclear_count=unclear_count)
+
+
+def asking_for_everything(unclear_count=0):
+    """The state after we asked for the house and street, with nothing given yet."""
+    request = RescueRequest(address_wanted=True)
+    return state(Step.COLLECTING, request, asked_for=Ask.LINE1, unclear_count=unclear_count)
+
+
+class TestNoAnswerToAnAddressQuestion:
+    """The same address question twice without an answer: the desk takes over."""
+
+    @pytest.mark.parametrize("reading", NO_PART, ids=["ai", "not sent to the ai"])
+    @pytest.mark.parametrize("part", ASKED)
+    def test_asked_once_more_and_then_the_desk(self, part, reading):
+        first = decided(asking(part), reading)
+        assert (keys(first), first.state.asked_for, first.desk_reason) == ([ASKED[part]], part, None)
+        second = decided(first.state, reading)
+        assert (keys(second), second.state.step) == (["to_desk"], Step.WITH_DESK)
+        assert (second.desk_reason, second.saves) == (NO_ANSWER_REASON, ())
+
+    @pytest.mark.parametrize(
+        "reading",
+        [
+            Reading(address=AddressParts(landmark="City Mall")),
+            Reading(address=AddressParts(pincode="400050"), pincode_ok=True),
+            heard(Intent.CHANGE_ADDRESS, day=DayWord.TOMORROW),
+            heard(Intent.CHANGE_ADDRESS, slot=EVENING),
+        ],
+        ids=["landmark", "pincode", "day", "slot"],
+    )
+    def test_anything_new_gives_two_more_tries(self, reading):
+        found = decided(asking_for_everything(unclear_count=1), reading)
+        assert (keys(found), found.state.unclear_count) == (["ask_line1"], 0)
+        again = decided(found.state, NO_PART[0])
+        assert keys(again) == ["ask_line1"]
+        assert keys(decided(again.state, NO_PART[0])) == ["to_desk"]
+
+    def test_the_part_we_asked_for_leads_to_the_next_question(self):
+        found = decided(
+            asking_for_everything(unclear_count=1), Reading(address=AddressParts(line1="Flat 4, Rose Lane"))
+        )
+        assert (keys(found), found.state.unclear_count) == (["ask_landmark"], 0)
+
+    @pytest.mark.parametrize("readings", [[heard(Intent.UNCLEAR), NO_PART[0]], [NO_PART[0], heard(Intent.UNCLEAR)]])
+    def test_an_unclear_reply_counts_too(self, readings):
+        first = decided(asking_for_everything(), readings[0])
+        assert keys(first)[-1] == "ask_line1"
+        assert keys(decided(first.state, readings[1])) == ["to_desk"]
+
+    @pytest.mark.parametrize("before", [state(), state(Step.COLLECTING, asked_for=Ask.DAY)], ids=["start", "day"])
+    def test_our_first_address_question_is_not_a_try(self, before):
+        found = decided(before, NO_PART[0])
+        assert (keys(found), found.state.unclear_count) == (["ask_line1"], 0)
+
+    def test_a_return_is_still_heard(self):
+        found = decided(asking_for_everything(unclear_count=1), heard(Intent.REFUSE_ORDER))
+        assert keys(found) == ["confirm_return", "confirm_question"]
+
+    def test_a_question_about_the_day_is_not_counted(self):
+        before = state(Step.COLLECTING, asked_for=Ask.DAY)
+        for _ in range(3):
+            found = decided(before, heard(Intent.RESCHEDULE))
+            assert keys(found) == ["ask_day_and_slot"]
+            before = found.state
+
+
+class TestNoHouseNumberInAChat:
+    """The same through the whole app."""
+
+    @pytest.mark.parametrize("language", STUCK_CHATS)
+    def test_the_desk_gets_the_chat(self, console, language):
+        console.ai.meanings = {"": {"intent": "change_address", "language": language}}
+        chat = open_chat(console, reason_code="ADDRESS_ISSUE", preferred_language=language)
+        for text in STUCK_CHATS[language]:
+            chat.say(text)
+        assert chat.all_keys()[-3:] == [["ask_line1"], ["ask_line1"], ["to_desk"]]
+        assert chat.writes() == []
+        assert NO_ANSWER_REASON in console.http.get("/console/rows").text
+
+    def test_a_pincode_the_customer_does_not_know(self, console):
+        chat = open_chat(console, reason_code="ADDRESS_ISSUE")
+        for text in ("Flat 4, Rose Lane, near City Mall, 40005", "I have to look", "I can't find it"):
+            chat.say(text, intent="change_address")
+        assert chat.keys == ["to_desk"]
+
+    def test_the_number_sent_late_is_saved_without_the_desk(self, console):
+        chat = open_chat(console, reason_code="ADDRESS_ISSUE")
+        for text in ("my address is wrong", "Shanti Niwas"):
+            chat.say(text, intent="change_address")
+        chat.say("Flat 4, Shanti Niwas, near City Mall, 400050")
+        chat.say("yes")
+        assert chat.writes() == ["address"]
+        assert ["to_desk"] not in chat.all_keys()
+
+    def test_an_address_sent_in_pieces_is_saved_without_the_desk(self, console):
+        chat = open_chat(console, reason_code="ADDRESS_ISSUE")
+        console.ai.meanings = {"": {"intent": "change_address"}}
+        for text in (
+            "my address is wrong",
+            "Shanti Niwas",
+            "near City Mall",
+            "Andheri side",
+            "400050",
+            "Flat 4, Rose Lane",
+        ):
+            chat.say(text)
+        assert chat.keys == ["confirm_address", "confirm_question"]
+        chat.say("yes")
+        assert chat.writes() == ["address"]
+        assert ["to_desk"] not in chat.all_keys()
+
+    def test_a_chat_the_desk_gives_back_starts_a_new_count(self, console):
+        console.ai.meanings = {"": {"intent": "change_address"}}
+        chat = open_chat(console, reason_code="ADDRESS_ISSUE")
+        for text in STUCK_CHATS["en"]:
+            chat.say(text)
+        assert chat.step is Step.WITH_DESK
+        console.engine.take_over(chat.row.id)
+        console.engine.hand_back(chat.row.id)
+        chat.say("Shanti Niwas")
+        chat.say("Shanti Niwas")
+        assert chat.keys == ["ask_line1"]

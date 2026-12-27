@@ -48,6 +48,7 @@ The last reply holds a `conversation_id`. The customer's page is `$APP/chat/<con
 - Starting chats by itself is built, but switched off on the live app (`AUTO_START_HOURS=0`).
 - The webhook endpoint is built, but not registered in the TMS. New failed deliveries are found by polling every 5 minutes.
 - The sandbox shows bookings, not deliveries. The console therefore says "rescues booked".
+- A customer who has no house number can't change the address with the bot. After two tries the desk takes over.
 - A building name in front of the house number is lost: "Krishna Kunj, Flat 4" is saved as "Flat 4". The customer sees the address before saying yes, and the desk can correct it.
 - Masking can miss the name of an area alone, such as "main powai mein hoon", when we didn't ask for the address, or another person's name in small letters.
 
@@ -103,7 +104,7 @@ curl -X POST http://localhost:8080/api/cron/tick -H "Authorization: Bearer YOUR_
 ## Tests
 
 ```bash
-pytest -q                # 1,832 tests. None calls the real TMS or the real AI
+pytest -q                # 1,859 tests. None calls the real TMS or the real AI
 ruff check .
 python -m evals.run      # plays the 300 samples and 40 harder cases without a real AI
 python -m evals.run --real-ai --max-calls 300    # the same with the real AI, needs CMD_API_KEY
@@ -138,6 +139,6 @@ Every push to `main` runs the tests on SQLite and PostgreSQL 17. If they pass, G
 |---|---|
 | Discovery and plans | Drafted with Claude Code. The decisions, such as host, AI provider, abuse rule and scope, were made by me |
 | Tests | Written with Claude Code before the code of each day, then checked by planting mistakes in a throwaway version |
-| App code | Written by AI coding agents, one feature at a time, from a written brief. Five features were built by Claude Haiku 5.5 subagents |
+| App code | Written by AI coding agents, one feature at a time, from a written brief. Six features were built by Claude Haiku 5.5 subagents |
 | Review | Each feature was reviewed with Claude Code and fixed before I approved the push |
 | Documents | Drafted with Claude Code, reviewed by me |

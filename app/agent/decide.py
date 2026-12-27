@@ -97,6 +97,9 @@ _PINCODE_CODES = frozenset({"BAD_PINCODE", "NOT_SERVICEABLE"})
 _BAD_ADDRESS_CODE = "BAD_ADDRESS"
 _OPTED_OUT_CODE = "OPTED_OUT"
 _ENDS = {WriteAction.REATTEMPT: Outcome.BOOKED, WriteAction.RTO: Outcome.RETURNED}
+# The address parts we ask for one at a time. A reply that gives none of them twice goes to the desk.
+_ADDRESS_PARTS = frozenset({Ask.LINE1, Ask.LANDMARK, Ask.PINCODE, Ask.CITY})
+_NO_ANSWER_REASON = "address question not answered twice in a row"
 
 
 def _edit(req: RescueRequest, **changes: object) -> RescueRequest:
@@ -311,7 +314,21 @@ def _act(state: State, reading: Reading, now: datetime) -> Decision:
                 return saved
         if _is_no(reading):
             return _no(state, req, now)
-    return _continue(replace(state, request=req), now)
+    decision = _continue(replace(state, request=req), now)
+    if state.asked_for in _ADDRESS_PARTS and req == state.request:
+        return _unanswered(state, decision)
+    return decision
+
+
+def _unanswered(state: State, decision: Decision) -> Decision:
+    """We asked for a part of the address and the message gave nothing new.
+
+    The first time we ask again. The second time in a row goes to the desk.
+    The count is unclear_count, the same one _unclear uses, so both kinds of stuck reply add up.
+    """
+    if state.unclear_count >= 1:
+        return _to_desk(state, _NO_ANSWER_REASON)
+    return replace(decision, state=replace(decision.state, unclear_count=1))
 
 
 def _steer(state: State, reading: Reading, now: datetime) -> Decision:
