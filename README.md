@@ -41,7 +41,7 @@ Start a new test chat for each row, because a change after a booking goes to the
 
 - **Every chat:** the tabs show who needs the desk and why. Filter by brand, reason or language, or search for a shipment.
 - **Take over:** open a chat, press **Take over** and write to the customer. The bot stays silent until you hand the chat back. You can also save a booking, an address, online payment or a return yourself.
-- **Timeline:** each chat's page lists every event of the shipment, from the failed delivery to the TMS confirming a change.
+- **Timeline:** the page of each chat and each delivery lists every event of the shipment, from the failed delivery to the TMS confirming a change.
 - **Not contacted yet:** every failed delivery that never had a chat. Open one and press **Start chat**. This is real new contact, so it works only between 9 am and 9 pm.
 - **Figures:** contacted, replied, resolved, rescues booked, times and AI cost per rescue, for today, 7 days or all time.
 

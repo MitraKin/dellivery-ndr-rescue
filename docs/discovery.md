@@ -43,13 +43,14 @@ Only the RTO rate is known today. **Rescue:** a delivery after our chat. The san
 - A new slot, a corrected address, online payment or a return, saved to the TMS after a yes.
 - One reminder, then the desk. A polite close on abuse, and opt-out on STOP.
 - A desk console with live chats, filters, timelines, human takeover and metrics.
+- Settings per brand: languages, allowed actions and wording.
 
 **Out of scope**
 
 - Real WhatsApp. The pilot uses a WhatsApp-style web chat.
 - Refunds, discounts, free delivery, and changes to the order or the courier app.
 - Changing a booked slot. The desk does this.
-- For later: settings per brand, and voice calls to customers who don't reply.
+- For later: voice calls to customers who don't reply.
 
 ## Risks
 

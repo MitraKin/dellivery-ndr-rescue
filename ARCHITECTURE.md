@@ -113,7 +113,7 @@ The tables are created and changed by the migrations in `app/db/migrations`. A n
 - **Promises:** every reply is an approved template. The AI writes nothing that a customer sees.
 - **STOP:** read by code, checked before every message, and valid for all shipments of that customer.
 - **Takeover:** while a person has the chat, the bot is silent. When it gets the chat back, it forgets the half-finished request, so an old "yes" can't book anything.
-- **Secrets:** kept in Google Secret Manager. Logs hold no message text, phone numbers, addresses or keys.
+- **Secrets:** kept in Google Secret Manager. Only the demo login for the console is public, in the README. Logs hold no message text, phone numbers, addresses or keys.
 
 ## Trade-offs
 
