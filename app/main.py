@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import FastAPI
+from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.agent.engine import ConversationEngine
@@ -24,6 +25,11 @@ from app.tms.client import TmsClient
 from app.tms.intake import NdrIntake
 from app.tms.limiter import RateLimiter
 from app.tms.writes import WriteQueue
+
+
+def _to_console() -> RedirectResponse:
+    """The main address leads to the console. Browsers keep a permanent redirect, so it is a 303."""
+    return RedirectResponse("/console", status_code=303, headers=chat.HEADERS)
 
 
 def create_app(
@@ -133,5 +139,7 @@ def create_app(
     app.include_router(eval_hooks.router)
     app.include_router(chat.router)
     app.include_router(console.router)
+    # Not on the console's router: its login cookie is not sent to /, so its guard would refuse everyone.
+    app.add_api_route("/", _to_console, methods=["GET"], include_in_schema=False)
     app.mount("/static", StaticFiles(directory=Path(__file__).parent / "web" / "static"))
     return app

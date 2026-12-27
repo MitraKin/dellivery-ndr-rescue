@@ -42,6 +42,9 @@
       <dt>Failed attempt (IST)</dt><dd>{{ chat.shipment.attempted }}</dd>
     </dl>
 
+    {% if chat.customer_page %}
+    <p><a href="{{ chat.customer_page }}" target="_blank" rel="noopener">Open the customer's page</a> For testing: what you write there counts as the customer's answer.</p>
+    {% endif %}
     <div id="live" hx-get="{{ chat.path }}/live" hx-trigger="every 5s" hx-swap="innerHTML">
       {% include "console_live.html" %}
     </div>

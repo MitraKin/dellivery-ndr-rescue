@@ -17,6 +17,33 @@
     </form>
   </header>
   <main>
+    {% if test_chats %}
+    <section>
+      <h2>Test chat</h2>
+      <p class="note">Starts a chat for one failed delivery that has none yet. Its customer page opens from the chat.</p>
+      {% if refused %}<p class="error" role="alert" data-answer="{{ refused.value }}">{{ refused_words }}</p>{% endif %}
+      <form class="test-chat" method="post" action="/console/test-chats">
+        <label>Reason
+          <select name="reason">
+            <option value="">Any reason</option>
+            {% for code, label in reasons %}
+            <option value="{{ code }}">{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Language
+          <select name="language">
+            <option value="">Any language</option>
+            {% for code, label in test_languages %}
+            <option value="{{ code }}">{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button type="submit">Start a test chat</button>
+      </form>
+    </section>
+    {% endif %}
+
     <form class="filters" method="get" action="/console">
       <input type="hidden" name="status" value="{{ filters.status }}">
       <input type="hidden" name="period" value="{{ filters.period }}">

@@ -42,6 +42,7 @@ from app.agent.chats import (
 )
 from app.agent.desk import MESSAGE_LIMIT, DeskAnswer
 from app.agent.optouts import is_opted_out, phone_hash
+from app.agent.outreach import TestOutcome
 from app.agent.readers import check_day
 from app.agent.types import Outcome, Step
 from app.api.chat import HEADERS
@@ -79,6 +80,10 @@ STATUS_TABS = {
 PERIODS = {"today": "Today", "7d": "Last 7 days", "all": "All time"}
 DEFAULT_PERIOD = "7d"
 LANGUAGES = {"en": "English", "hi": "Hindi", "hinglish": "Hinglish", "ta": "Tamil"}
+# The languages a test chat can start in. Hinglish is left out: the TMS never gives it as a preferred language.
+TEST_LANGUAGES = [(code, LANGUAGES[code]) for code in ("en", "hi", "ta")]
+# How long a test chat press may take to read the TMS and open the chat.
+TEST_CHAT_SECONDS = 30
 REASON_LABELS = {
     "CUSTOMER_NOT_REACHABLE": "Customer not reachable",
     "ADDRESS_ISSUE": "Address issue",
@@ -145,6 +150,11 @@ _REFUSED_TEXT = {
     DeskAnswer.TMS_DOWN: "The TMS could not be reached. Nothing was saved. Try again in a moment.",
     DeskAnswer.ALREADY_ARRANGED: "A delivery or a return is already arranged. Nothing was saved.",
     DeskAnswer.REFUSED: "The TMS refused the change. Nothing was saved.",
+}
+# Why a test chat did not start. A started one opens its chat's page instead.
+_TEST_CHAT_TEXT = {
+    TestOutcome.NONE_LEFT: "No failed delivery like this is left without a chat. Choose another reason or language.",
+    TestOutcome.TMS_DOWN: "The TMS could not be reached. No chat was started. Try again in a moment.",
 }
 # Cookies and addresses come from outside. Python refuses to turn thousands of digits into a number.
 _DIGITS = re.compile(r"[0-9]{1,12}")
@@ -280,6 +290,8 @@ class _Detail:
     # A booking or a return exists or is on its way, so no other result may be saved.
     booked: bool
     days: list[tuple[str, str]]
+    # Whoever opens it writes as the customer, so it is None unless the test hooks are on.
+    customer_page: str | None
 
 
 @dataclass(frozen=True)
@@ -419,18 +431,49 @@ def logout() -> Response:
 
 @router.get("/console")
 def page(request: Request) -> HTMLResponse:
-    """The whole console: the filters, the tabs and the list."""
+    """The whole console: the test chat, the filters, the tabs and the list."""
+    return _console_page(request)
+
+
+@router.post("/console/test-chats")
+def start_test_chat(
+    request: Request,
+    reason: Annotated[str, Form()] = "",
+    language: Annotated[str, Form()] = "",
+) -> Response:
+    """A person starts a chat for one failed delivery that has none, to try the customer's side.
+
+    Only when the test hooks are on. Otherwise it is our 404 page, as for an address that is not there.
+    """
+    state = request.app.state
+    if not state.settings.eval_hooks_enabled:
+        return _render("not_found.html", status_code=404)
+    deadline = state.clock.now() + timedelta(seconds=TEST_CHAT_SECONDS)
+    found = state.engine.start_test_chat(state.account_id(), _without_nul(reason), _without_nul(language), deadline)
+    if found.outcome is TestOutcome.STARTED:
+        return RedirectResponse(f"/console/conversations/{found.conversation_id}", status_code=303, headers=HEADERS)
+    return _console_page(request, status_code=409, refused=found.outcome)
+
+
+def _console_page(request: Request, status_code: int = 200, refused: TestOutcome | None = None) -> HTMLResponse:
+    """The console page. A refused test chat is shown above its form, which stays there to be tried again."""
     filters = _filters(request.query_params)
-    with request.app.state.sessions() as s:
+    state = request.app.state
+    with state.sessions() as s:
         brands, reasons = _choices(s)
-        board = _board(s, request.app.state.clock.now(), filters)
+        board = _board(s, state.clock.now(), filters)
     return _render(
         "console.html",
+        status_code=status_code,
         filters=filters,
         board=board,
         brands=brands,
         reasons=[(code, _reason_label(code)) for code in reasons],
         languages=list(LANGUAGES.items()),
+        test_chats=state.settings.eval_hooks_enabled,
+        test_languages=TEST_LANGUAGES,
+        refused=refused,
+        refused_words=_TEST_CHAT_TEXT[refused] if refused else "",
     )
 
 
@@ -538,15 +581,16 @@ def _chat_page(request: Request, number: str, template: str, pressed: _Press | N
     chat_id = _chat_id(number)
     detail = None
     if chat_id is not None:
-        with request.app.state.sessions() as s:
-            detail = _detail(s, _box(request), chat_id, request.app.state.clock.now())
+        state = request.app.state
+        with state.sessions() as s:
+            detail = _detail(s, _box(request), chat_id, state.clock.now(), testing=state.settings.eval_hooks_enabled)
     if detail is None:
         return _render("not_found.html", status_code=404)
     status_code = 200 if pressed is None or pressed.saved else 409
     return _render(template, status_code, chat=detail, pressed=pressed, limit=MESSAGE_LIMIT, slots=list(Slot))
 
 
-def _detail(s: Session, box: SecretBox, conversation_id: int, now: datetime) -> _Detail | None:
+def _detail(s: Session, box: SecretBox, conversation_id: int, now: datetime, *, testing: bool) -> _Detail | None:
     """Four queries. The timeline is the whole shipment's, but the messages are this chat's only."""
     found = s.execute(
         select(Conversation, Ndr, _booked())
@@ -568,6 +612,7 @@ def _detail(s: Session, box: SecretBox, conversation_id: int, now: datetime) -> 
         events=[_event(event) for event in events],
         booked=booked,
         days=_bookable_days(now),
+        customer_page=f"/chat/{chat.public_id}" if testing else None,
     )
 
 
@@ -668,8 +713,13 @@ def _filters(params: QueryParams) -> _Filters:
 
 
 def _text(params: QueryParams, name: str) -> str:
-    """One typed filter. PostgreSQL refuses the NUL character, so it is dropped."""
-    return params.get(name, "").replace("\x00", "").strip()
+    """One typed filter, without the spaces around it."""
+    return _without_nul(params.get(name, "")).strip()
+
+
+def _without_nul(text: str) -> str:
+    """PostgreSQL refuses the NUL character, so it is dropped from anything a person types."""
+    return text.replace("\x00", "")
 
 
 def _page(text: str) -> int:

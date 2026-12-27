@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum, auto
 
-from sqlalchemy import exists, func, select, update
+from sqlalchemy import ColumnElement, Select, exists, func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.agent.chats import (
@@ -35,6 +35,7 @@ from app.clock import IST, Clock
 from app.db.models import Conversation, Message, Ndr, TmsWrite
 from app.security import SecretBox
 from app.timeline import record
+from app.tms.schemas import Shipment
 from app.tms.writes import WriteStatus
 
 # The steps where the next move is the customer's.
@@ -47,6 +48,8 @@ _NO_REPLY = "no reply"
 START_BATCH = 10
 # The shipment status of an NDR the customer can still be rescued from.
 OPEN_STATUS = "NDR"
+# A failure counts from when the TMS says it was attempted, or from when we received it if it gives no time.
+_FAILED_AT = func.coalesce(Ndr.attempted_at, Ndr.received_at)
 
 _log = logging.getLogger(__name__)
 
@@ -57,6 +60,22 @@ class FollowUps:
 
     reminded: int
     handed_over: int
+
+
+class TestOutcome(Enum):
+    """What a press for a test chat led to. The values are the words the console shows."""
+
+    STARTED = "started"
+    NONE_LEFT = "none_left"
+    TMS_DOWN = "tms_down"
+
+
+@dataclass(frozen=True)
+class TestChat:
+    """What a test chat press led to, and the id of the new chat when one was opened."""
+
+    outcome: TestOutcome
+    conversation_id: int | None = None
 
 
 class _Due(Enum):
@@ -119,50 +138,87 @@ class Outreach:
         now = self._clock.now()
         return self._auto_start_hours > 0 and now < deadline and _may_contact(now)
 
+    def start_test_chat(self, account_id: int, reason: str, language: str, deadline: datetime) -> TestChat:
+        """Open a chat for the newest failed delivery that matches and has none. Empty filters mean any.
+
+        A person asked for it, so the hours of contact and the automatic setting don't apply. A shipment that gives
+        no chat is passed over, and the next one is tried, until the deadline. Nothing is read inside a transaction.
+        """
+        while self._clock.now() < deadline:
+            found = self._newest_unstarted(account_id, reason, language)
+            if found is None:
+                return TestChat(TestOutcome.NONE_LEFT)
+            ndr_pk, awb = found
+            shipment = self._saver.read_shipment(account_id, awb, deadline)
+            if shipment is None:
+                return TestChat(TestOutcome.TMS_DOWN)
+            conversation_id = self._open_unless_settled(account_id, ndr_pk, shipment)
+            if conversation_id is not None:
+                return TestChat(TestOutcome.STARTED, conversation_id)
+        return TestChat(TestOutcome.TMS_DOWN)
+
+    def _unstarted(self, account_id: int, *clauses: ColumnElement[bool]) -> Select[tuple[int, str]]:
+        """The failed deliveries of this account with no chat and no decision yet, plus the given conditions."""
+        return select(Ndr.id, Ndr.awb).where(
+            Ndr.account_id == account_id,
+            Ndr.outreach_done_at.is_(None),
+            ~exists().where(Conversation.ndr_pk == Ndr.id),
+            *clauses,
+        )
+
     def _new_failures(self, account_id: int) -> list[tuple[int, str]]:
         """The oldest recent failed deliveries of this account with no chat of any kind and no decision yet."""
-        failed_at = func.coalesce(Ndr.attempted_at, Ndr.received_at)
         since = self._clock.now() - timedelta(hours=self._auto_start_hours)
-        query = (
-            select(Ndr.id, Ndr.awb)
-            .where(
-                Ndr.account_id == account_id,
-                Ndr.outreach_done_at.is_(None),
-                failed_at >= since,
-                ~exists().where(Conversation.ndr_pk == Ndr.id),
-            )
-            .order_by(failed_at, Ndr.id)
-            .limit(START_BATCH)
-        )
+        query = self._unstarted(account_id, since <= _FAILED_AT).order_by(_FAILED_AT, Ndr.id).limit(START_BATCH)
         with self._sessions() as s:
             return [(row.id, row.awb) for row in s.execute(query)]
+
+    def _newest_unstarted(self, account_id: int, reason: str, language: str) -> tuple[int, str] | None:
+        """The newest failed delivery of this account that matches the filters and has no chat, or None."""
+        clauses: list[ColumnElement[bool]] = []
+        if reason:
+            clauses.append(Ndr.reason_code == reason)
+        if language:
+            clauses.append(Ndr.preferred_language == language)
+        query = self._unstarted(account_id, *clauses).order_by(_FAILED_AT.desc(), Ndr.id.desc()).limit(1)
+        with self._sessions() as s:
+            row = s.execute(query).first()
+        return None if row is None else (row.id, row.awb)
 
     def _start_one(self, account_id: int, ndr_pk: int, awb: str, deadline: datetime) -> bool:
         """Start the chat for one NDR if it still needs one. True if a chat was opened.
 
-        The TMS is read first, with no transaction open. Then the NDR's row is locked, and a chat that appeared
-        in the meantime, such as one from the eval hook, is kept as it is.
+        The TMS is read first, with no transaction open. The rest is shared with the test chats.
         """
         shipment = self._saver.read_shipment(account_id, awb, deadline)
         if shipment is None:
             return False
+        return self._open_unless_settled(account_id, ndr_pk, shipment) is not None
+
+    def _open_unless_settled(self, account_id: int, ndr_pk: int, shipment: Shipment) -> int | None:
+        """Open the chat for one NDR unless it needs none. Returns the new chat's id, or None.
+
+        Runs after the TMS was read, with no transaction open. The NDR's row is locked first, and a chat that
+        appeared in the meantime, such as one from the eval hook, is kept as it is. Every NDR looked at here is
+        marked as done, so the next run moves on to the next one.
+        """
         with self._sessions.begin() as s:
             # An UPDATE on the row makes any other run or hook wait for this transaction, as the engine's start does.
             s.execute(update(Ndr).where(Ndr.id == ndr_pk).values(id=Ndr.id))
             ndr = s.get(Ndr, ndr_pk)
             if ndr.outreach_done_at is not None or _has_chat(s, ndr_pk):
-                return False
+                return None
             now = self._clock.now()
             ndr.outreach_done_at = now
             hashed = phone_hash(self._box, ndr.customer_phone)
             if shipment.opted_out:
                 # Only the TMS knows about this STOP, so keep it for the next shipment too.
                 add_opt_out(s, account_id, hashed, now)
-                return False
+                return None
             if shipment.status != OPEN_STATUS or is_opted_out(s, account_id, hashed) or _arranged(s, ndr_pk):
-                return False
-            self._opener.open_chat(s, ndr_pk, account_id, True, now)
-            return True
+                return None
+            started = self._opener.open_chat(s, ndr_pk, account_id, True, now)
+            return s.scalar(select(Conversation.id).where(Conversation.public_id == started.public_id))
 
     def follow_up(self, deadline: datetime) -> FollowUps:
         """Remind or mark every chat that is due. No new chat is started once the deadline has come."""

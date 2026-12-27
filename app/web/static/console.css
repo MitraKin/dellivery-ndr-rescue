@@ -74,6 +74,15 @@ label {
   margin-bottom: 16px;
 }
 
+/* The test chat form is laid out like the filters, above them. */
+.test-chat {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
 .tabs,
 .periods {
   display: flex;
