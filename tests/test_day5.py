@@ -1,8 +1,8 @@
-"""Day 5 test cases: the main address, the way to the customer's page, test chats, automatic chats, masking places
-and a customer who can't give a part of the address.
+"""Day 5 test cases: the main address, the way to the customer's page, test chats, automatic chats, masking places,
+a customer who can't give a part of the address, and the deliveries that nobody has contacted yet.
 
-These tests define what Day 5 must do. The designs are in features/day5: plan.md, 04-masking-places.md
-and 05-no-house-number.md.
+These tests define what Day 5 must do. The designs are in features/day5: plan.md, 04-masking-places.md,
+05-no-house-number.md and 06-not-contacted.md.
 Time is simulated. Nothing here calls the real TMS or the real AI. All names and addresses are invented.
 """
 
@@ -844,3 +844,461 @@ class TestNoHouseNumberInAChat:
         chat.say("Shanti Niwas")
         chat.say("Shanti Niwas")
         assert chat.keys == ["ask_line1"]
+
+
+# ---------------------------------------------------------------------------
+# Feature 6. The deliveries that nobody has contacted yet
+# ---------------------------------------------------------------------------
+
+NEW = "?status=new"
+NO_CHAT = {"not_needed", "night", "tms_down"}
+
+
+def waiting(desk, query=""):
+    """The tab as the page shows it: (database id, status) for each delivery, from the top."""
+    answer = desk.http.get(f"/console/rows{NEW}{query}")
+    assert answer.status_code == 200
+    return [(int(a), b) for a, b in re.findall(r'data-delivery="(\d+)"\s+data-status="(\w+)"', answer.text)]
+
+
+def waiting_count(desk, query=""):
+    """The number on the tab, which every view of the console shows."""
+    return int(re.search(r'data-view="new"\s+data-count="(\d+)"', desk.http.get(f"/console/rows{query}").text)[1])
+
+
+def number_of(desk, awb):
+    with desk.sessions() as s:
+        return s.scalars(select(Ndr.id).where(Ndr.awb == awb)).one()
+
+
+def see(desk, awb, browser=None):
+    return (browser or desk.http).get(f"/console/deliveries/{number_of(desk, awb)}", follow_redirects=False)
+
+
+def contact(desk, awb, browser=None):
+    """Press "Start chat" on the page of this delivery."""
+    path = f"/console/deliveries/{number_of(desk, awb)}/chat"
+    return (browser or desk.http).post(path, follow_redirects=False)
+
+
+def move_to(desk, moment):
+    """Go to this time, and log in again, because a login ends after 12 hours."""
+    desk.clock.sleep((moment - desk.clock.now()).total_seconds())
+    desk.http.post("/console/login", data={"password": PASSWORD}, follow_redirects=False)
+
+
+class TestNotContactedList:
+    def test_shows_a_delivery_without_a_chat(self, console):
+        awb = load(console, reason_code="ADDRESS_ISSUE", preferred_language="hi")
+        assert waiting(console) == [(number_of(console, awb), "new")]
+        text = console.http.get(f"/console{NEW}").text
+        for words in (awb, "Zubeida Quadros", "Mumbai", "Plum", "Address issue", "Hindi", "Not contacted yet"):
+            assert words in text, words
+        assert f"/console/deliveries/{number_of(console, awb)}" in text
+
+    def test_chats_and_deliveries_are_never_mixed(self, console):
+        chat, awb = open_chat(console), load(console)
+        assert waiting(console) == [(number_of(console, awb), "new")]
+        assert "data-chat=" not in console.http.get(f"/console/rows{NEW}").text
+        text = console.http.get("/console/rows").text
+        assert re.findall(r'data-chat="(\d+)"', text) == [str(chat.row.id)]
+        assert "data-delivery=" not in text and awb not in text
+
+    def test_the_chat_tabs_count_chats_only(self, console):
+        open_chat(console)
+        load(console)
+        load(console)
+        for query in ("", NEW, "?status=waiting"):
+            text = console.http.get(f"/console/rows{query}").text
+            counts = dict(re.findall(r'data-tab="(\w+)"\s+data-count="(\d+)"', text))
+            assert (counts["all"], counts["waiting"], waiting_count(console, query)) == ("1", "1", 2)
+
+    def test_the_chosen_tab_is_marked(self, console):
+        load(console)
+        for query, view in (("", "all"), (NEW, "new"), ("?status=desk", "desk")):
+            text = console.http.get(f"/console/rows{query}").text
+            (chosen,) = [tag for tag in re.findall(r"<a [^>]*>", text) if 'aria-current="page"' in tag]
+            assert f'data-tab="{view}"' in chosen or f'data-view="{view}"' in chosen
+
+    def test_a_replaced_chat_still_counts_as_contacted(self, console):
+        awb = open_chat(console).awb
+        console.engine.start(console.app.state.account_id(), awb)
+        assert waiting(console) == [] and waiting_count(console) == 0
+
+    def test_a_finished_chat_counts_as_contacted(self, console):
+        open_chat(console).say("STOP")
+        assert waiting(console) == [] and waiting_count(console) == 0
+
+    def test_no_phone_number(self, console):
+        awb = load(console)
+        phone = console.tms.shipments[awb]["customer"]["phone"]
+        assert phone[-10:] not in console.http.get(f"/console{NEW}").text
+
+    def test_the_newest_failure_first(self, console):
+        now = console.clock.now()
+        awbs = {age: load(console, attempted_at=(now - timedelta(days=age)).isoformat()) for age in (3, 1, 5, 2)}
+        assert [n for n, _ in waiting(console)] == [number_of(console, awbs[age]) for age in (1, 2, 3, 5)]
+        assert "5 d ago" in console.http.get(f"/console/rows{NEW}").text
+
+    def test_a_failure_without_a_time_counts_from_when_we_got_it(self, console):
+        now = console.clock.now()
+        old, unknown = load(console, attempted_at=(now - timedelta(days=2)).isoformat()), load(console)
+        with console.sessions.begin() as s:
+            s.get(Ndr, number_of(console, unknown)).attempted_at = None
+        assert [n for n, _ in waiting(console)] == [number_of(console, unknown), number_of(console, old)]
+        assert see(console, unknown).status_code == 200
+
+    @pytest.mark.parametrize(
+        ("query", "expected"),
+        [
+            ("", {"plum", "boat", "both"}),
+            ("&brand=Plum", {"plum", "both"}),
+            ("&reason=COD_NOT_READY", {"boat", "both"}),
+            ("&language=ta", {"plum"}),
+            ("&brand=Plum&reason=COD_NOT_READY&language=en", {"both"}),
+            ("&brand=Nobody", set()),
+            ("&awb=NOPE", set()),
+            ("&awb=%25", set()),
+            ("&awb=_", set()),
+        ],
+    )
+    def test_filters(self, console, query, expected):
+        awbs = {
+            "plum": load(console, brand="Plum", reason_code="ADDRESS_ISSUE", preferred_language="ta"),
+            "boat": load(console, brand="boAt", reason_code="COD_NOT_READY", preferred_language="hi"),
+            "both": load(console, brand="Plum", reason_code="COD_NOT_READY", preferred_language="en"),
+        }
+        assert {n for n, _ in waiting(console, query)} == {number_of(console, awbs[name]) for name in expected}
+        # The number on the tab follows the filters in every view, so a search shows where a shipment is.
+        assert waiting_count(console, NEW + query) == waiting_count(console, "?" + query[1:]) == len(expected)
+
+    def test_find_a_shipment(self, console):
+        awb, _ = load(console), load(console)
+        for typed in (awb, awb.lower(), f"%20{awb}%20"):
+            assert waiting(console, f"&awb={typed}") == [(number_of(console, awb), "new")]
+
+    @pytest.mark.parametrize(
+        ("preferred", "city", "language", "words"),
+        [
+            ("hi", "Chennai", "hi", "Hindi"),
+            (None, "Chennai", "ta", "Tamil"),
+            (None, "Coimbatore", "ta", "Tamil"),
+            (None, "Mumbai", "en", "English"),
+            ("fr", "Mumbai", "en", "English"),
+        ],
+    )
+    def test_the_language_the_chat_will_start_in(self, console, preferred, city, language, words):
+        awb = load(console, preferred_language=preferred, address=PERSON["address"] | {"city": city})
+        assert waiting(console, f"&language={language}") == [(number_of(console, awb), "new")]
+        assert waiting(console, "&language=hinglish") == []
+        row = console.http.get(f"/console/rows{NEW}").text.split("data-delivery=")[1]
+        assert f"<td>{words}</td>" in row
+        assert f"<dd>{words}</dd>" in see(console, awb).text
+        contact(console, awb)
+        assert [chat.language for _, chat in chats(console)] == [language]
+
+    def test_fifty_on_a_page(self, console):
+        first = number_of(console, load(console))
+        with console.sessions.begin() as s:
+            row = s.get(Ndr, first)
+            copy = {c.name: getattr(row, c.name) for c in Ndr.__table__.columns if c.name != "id"}
+            s.add_all(Ndr(**copy | {"ndr_id": f"more-{n}", "awb": f"MORE{n}"}) for n in range(54))
+        pages = [waiting(console), waiting(console, "&page=2"), waiting(console, "&page=3")]
+        assert [len(page) for page in pages] == [50, 5, 0]
+        assert len({n for page in pages for n, _ in page}) == waiting_count(console) == 55
+        links = re.findall(r'href="(/console\?[^"]*page=2[^"]*)"', console.http.get(f"/console{NEW}").text)
+        assert links and all("status=new" in link for link in links)
+
+    def test_the_list_refreshes_itself_and_keeps_the_filters(self, console):
+        load(console)
+        text = console.http.get(f"/console{NEW}&brand=Plum").text
+        address = re.search(r'hx-get="(/console/rows[^"]*)"', text)[1].replace("&amp;", "&")
+        assert "status=new" in address and "brand=Plum" in address
+        assert re.search(r'<input[^>]*name="status"[^>]*value="new"', text)
+
+    def test_few_queries_however_many_deliveries(self, console):
+        for _ in range(12):
+            load(console)
+        open_chat(console)
+        engine = console.app.state.sessions.kw["bind"]
+        for query in ("", NEW, f"{NEW}&brand=Plum&language=en"):
+            seen = []
+
+            def note(_conn, _cursor, statement, *_, seen=seen):
+                seen.append(statement)
+
+            event.listen(engine, "before_cursor_execute", note)
+            try:
+                console.http.get(f"/console/rows{query}")
+            finally:
+                event.remove(engine, "before_cursor_execute", note)
+            assert 1 <= len([s for s in seen if s.lstrip().upper().startswith(("SELECT", "WITH"))]) <= 3
+
+    @pytest.mark.parametrize("query", ["&page=0", "&page=x", "&page=99999999999999999999", "&awb=%00", "&brand=%00"])
+    def test_a_strange_address_does_not_break_the_page(self, console, query):
+        load(console)
+        assert console.http.get(f"/console{NEW}{query}").status_code == 200
+
+    def test_an_empty_tab(self, console):
+        open_chat(console)
+        assert waiting(console) == [] and waiting_count(console) == 0
+        assert "No chats match" not in console.http.get(f"/console{NEW}").text
+
+    def test_details_cannot_run_as_code(self, console):
+        bad = "<script>alert(1)</script>"
+        awb = load(console, brand="<b>Plum</b>", customer_name=bad, courier_remark=bad)
+        for text in (console.http.get(f"/console{NEW}").text, see(console, awb).text):
+            assert "<script>alert" not in text and "<b>Plum" not in text
+
+    def test_needs_a_login(self, console, stranger):
+        awb = load(console)
+        for path in (f"/console{NEW}", f"/console/deliveries/{number_of(console, awb)}"):
+            answer = stranger.get(path)
+            assert answer.url.path == "/console/login" and awb not in answer.text
+
+
+class TestDeliveryPage:
+    def test_shows_the_delivery_and_its_timeline(self, console):
+        awb = load(console, reason_code="ADDRESS_ISSUE", courier_remark="House not found")
+        answer = see(console, awb)
+        phone = console.tms.shipments[awb]["customer"]["phone"]
+        for words in (awb, "Zubeida Quadros", phone, "221B, Lotus Gali", "400001", "Plum", "Address issue"):
+            assert words in answer.text, words
+        assert "House not found" in answer.text
+        assert re.findall(r'data-event="(\w+)"', answer.text) == ["NDR_RECEIVED"]
+        assert "Failed delivery received from the TMS" in answer.text
+
+    def test_the_page_is_private_and_loads_nothing_from_elsewhere(self, console):
+        answer = see(console, load(console))
+        assert_private(answer)
+        for address in re.findall(r'<(?:script|link|img|iframe)[^>]+(?:src|href)="([^"]+)"', answer.text):
+            assert address.startswith("/static/") and console.http.get(address).status_code == 200
+        assert "<style" not in answer.text and not re.search(r"\sstyle=|\son[a-z]+=", answer.text)
+
+    def test_looking_changes_nothing(self, console):
+        awb = load(console)
+        console.tms.requests.clear()
+        see(console, awb)
+        waiting(console)
+        assert console.tms.requests == [] and chats(console) == []
+        with console.sessions() as s:
+            assert s.get(Ndr, number_of(console, awb)).outreach_done_at is None
+
+    def test_a_delivery_that_has_a_chat_leads_to_it(self, console):
+        chat = open_chat(console)
+        console.engine.start(console.app.state.account_id(), chat.awb)
+        newest = chats(console)[-1][1]
+        for answer in (see(console, chat.awb), contact(console, chat.awb)):
+            assert (answer.status_code, answer.headers["location"]) == (303, f"/console/conversations/{newest.id}")
+            assert_private(answer)
+        assert len(chats(console)) == 2
+
+    @pytest.mark.parametrize("number", ["0", "x", "99999", "9" * 30, "-1", "%00"])
+    def test_one_that_does_not_exist(self, console, number):
+        load(console)
+        path = f"/console/deliveries/{number}"
+        for answer in (console.http.get(path), console.http.post(f"{path}/chat")):
+            assert answer.status_code == 404
+            assert_private(answer)
+        assert chats(console) == []
+
+
+class TestStartChat:
+    def test_one_press_opens_the_chat(self, console):
+        other, awb = load(console), load(console, reason_code="ADDRESS_ISSUE")
+        answer = contact(console, awb)
+        found, chat = started(console, answer)
+        assert (found, chat.step, chat.control) == (awb, "waiting", "bot")
+        assert bot_messages(console) == ["opening_address"]
+        assert_private(answer)
+        assert waiting(console) == [(number_of(console, other), "new")]
+
+    def test_the_page_has_the_button(self, console):
+        awb = load(console)
+        form = re.search(r'<form[^>]*action="(/console/deliveries/\d+/chat)"[^>]*>', see(console, awb).text)
+        assert form and 'method="post"' in form[0]
+        assert form[1] == f"/console/deliveries/{number_of(console, awb)}/chat"
+
+    def test_nothing_is_written_to_the_tms(self, console):
+        awb = load(console)
+        console.tms.requests.clear()
+        started(console, contact(console, awb))
+        assert {r.method for r in console.tms.requests} == {"GET"}
+        with console.sessions() as s:
+            assert s.scalar(select(func.count()).select_from(AiCall)) == 0
+
+    def test_the_customer_can_answer_and_book(self, console):
+        awb = load(console)
+        _, chat = started(console, contact(console, awb))
+        console.ai.will_answer(**TOMORROW_EVENING)
+        console.engine.handle(chat.public_id, "Please come tomorrow evening")
+        console.engine.handle(chat.public_id, "Yes, correct")
+        assert console.tms.bookings(awb) == ["2026-12-23 evening"]
+
+    def test_it_gets_the_one_reminder(self, console):
+        started(console, contact(console, load(console)))
+        console.clock.sleep(61 * 60)
+        run_job(console)
+        assert "reminder" in bot_messages(console)[-1]
+
+    def test_a_second_press_leads_to_the_same_chat(self, console):
+        awb = load(console)
+        _, chat = started(console, contact(console, awb))
+        assert started(console, contact(console, awb))[1].id == chat.id
+        assert len(chats(console)) == 1 and len(bot_messages(console)) == 1
+
+    @pytest.mark.parametrize("number", range(1, 9))
+    @pytest.mark.parametrize("other", ["press", "job", "hook"])
+    def test_two_at_the_same_moment(self, make, other, number):
+        """A second person, the scheduled work or the test hook comes in between. The customer gets one chat."""
+        desk = make(auto_start_hours=24)
+        awb, account = load(desk), desk.app.state.account_id()
+        left = [number]
+
+        def meanwhile():
+            if other == "press":
+                contact(desk, awb)
+            elif other == "job":
+                desk.engine.start_due(account, desk.clock.now() + timedelta(seconds=30))
+            else:
+                desk.engine.start(account, awb)
+
+        def finished(*_):
+            left[0] -= 1
+            if left[0] == 0:
+                meanwhile()
+
+        engine = desk.app.state.sessions.kw["bind"]
+        event.listen(engine, "checkin", finished)
+        try:
+            answer = contact(desk, awb)
+        finally:
+            event.remove(engine, "checkin", finished)
+        assert answer.status_code == 303
+        current = [chat for _, chat in chats(desk) if chat.replaced_at is None]
+        assert len(current) == 1
+        # Only the test hook may replace a chat, and only one that was there before it.
+        assert len(chats(desk)) == 1 or other == "hook"
+
+    @pytest.mark.parametrize("how", ["confirm_rto", "opt_out"])
+    def test_one_that_changed_in_the_tms_gets_no_chat(self, console, how):
+        awb = load(console)
+        client = console.app.state.client_for(console.app.state.account_id())
+        getattr(client, how)(awb, idempotency_key="by-hand", **({"reason": "by hand"} if how == "confirm_rto" else {}))
+        answer = contact(console, awb)
+        assert (answer.status_code, said(answer)) == (409, ["not_needed"])
+        assert chats(console) == []
+        assert_private(answer)
+
+    def test_a_customer_who_said_stop_gets_no_chat(self, console):
+        chat = open_chat(console)
+        chat.say("STOP")
+        phone = chat.shipment["customer"]["phone"]
+        awb = load(console, customer={"name": "Zubeida Q", "phone": phone, "preferred_language": "en"})
+        assert said(contact(console, awb)) == ["not_needed"]
+        assert bot_messages(console) == ["opening_not_reachable", "opted_out"]
+
+    def test_one_that_needs_no_chat_stays_in_the_list_at_the_end(self, console):
+        now = console.clock.now()
+        old = load(console, attempted_at=(now - timedelta(days=3)).isoformat())
+        settled = load(console, attempted_at=(now - timedelta(days=1)).isoformat())
+        client = console.app.state.client_for(console.app.state.account_id())
+        client.confirm_rto(settled, idempotency_key="by-hand", reason="by hand")
+        contact(console, settled)
+        assert waiting(console) == [(number_of(console, old), "new"), (number_of(console, settled), "settled")]
+        assert waiting_count(console) == 2
+        assert "No chat needed" in console.http.get(f"/console/rows{NEW}").text
+        page = see(console, settled)
+        assert page.status_code == 200 and "/chat" not in page.text
+        console.tms.requests.clear()
+        assert said(contact(console, settled)) == ["not_needed"]
+        assert console.tms.requests == []
+
+    @pytest.mark.parametrize("fault", [Fault.CONNECT_ERROR, Fault.LOST_RESPONSE, Fault.ERROR_BEFORE])
+    def test_the_tms_is_down(self, console, fault):
+        awb = load(console)
+        console.tms.fail_next(fault, times=1000)
+        began = console.clock.now()
+        answer = contact(console, awb)
+        assert (answer.status_code, said(answer)) == (409, ["tms_down"])
+        assert console.clock.now() - began <= timedelta(seconds=45)
+        assert chats(console) == [] and waiting(console) == [(number_of(console, awb), "new")]
+        console.tms.clear_faults()
+        console.clock.sleep(60)
+        started(console, contact(console, awb))
+
+    @pytest.mark.parametrize(
+        ("hour", "minute", "allowed"), [(8, 59, False), (9, 0, True), (20, 59, True), (21, 0, False), (23, 30, False)]
+    )
+    def test_new_contact_only_from_nine_to_nine(self, console, hour, minute, allowed):
+        awb = load(console)
+        move_to(console, at(WED, hour) + timedelta(minutes=minute))
+        console.tms.requests.clear()
+        answer = contact(console, awb)
+        if allowed:
+            started(console, answer)
+            return
+        assert (answer.status_code, said(answer)) == (409, ["night"])
+        assert "9 am" in answer.text and "9 pm" in answer.text
+        assert chats(console) == [] and console.tms.requests == []
+        # Nothing was decided, so the morning finds it as it was.
+        assert waiting(console) == [(number_of(console, awb), "new")]
+
+    def test_at_night_an_existing_chat_still_opens(self, console):
+        awb = load(console)
+        _, chat = started(console, contact(console, awb))
+        move_to(console, at(TUE, 23))
+        assert started(console, contact(console, awb))[1].id == chat.id
+
+    def test_each_refusal_says_something_different(self, console):
+        awb = load(console)
+        console.tms.fail_next(Fault.CONNECT_ERROR, times=1000)
+        answers = [contact(console, awb)]
+        console.tms.clear_faults()
+        console.clock.sleep(60)
+        client = console.app.state.client_for(console.app.state.account_id())
+        client.opt_out(awb, idempotency_key="by-hand")
+        answers.append(contact(console, awb))
+        other = load(console)
+        move_to(console, at(TUE, 22))
+        answers.append(contact(console, other))
+        words = [re.search(r'data-answer="(\w+)"[^>]*>([^<]+)<', answer.text).groups() for answer in answers]
+        assert {name for name, _ in words} == NO_CHAT
+        assert len({sentence.strip() for _, sentence in words}) == 3
+        assert all('role="alert"' in answer.text for answer in answers)
+
+    def test_works_without_the_test_hooks(self, make):
+        """The test chats are for judges. This button is the desk's own work."""
+        desk = make(eval_hooks_enabled=False)
+        awb = load(desk)
+        assert started(desk, contact(desk, awb))[0] == awb
+
+    def test_a_shipment_loaded_with_another_key_uses_that_key(self, console):
+        console.tms.extra_keys.add("another-key")
+        awb = load(console, account_id=console.app.state.account_for("another-key"))
+        console.tms.api_key = "our-own-key-no-longer-works"
+        assert started(console, contact(console, awb))[0] == awb
+
+    def test_needs_a_login(self, console, stranger):
+        awb = load(console)
+        answer = contact(console, awb, stranger)
+        assert (answer.status_code, answer.headers["location"]) == (303, "/console/login")
+        assert chats(console) == []
+
+    def test_a_link_can_not_start_one(self, console):
+        awb = load(console)
+        answer = console.http.get(f"/console/deliveries/{number_of(console, awb)}/chat")
+        assert answer.status_code in (404, 405)
+        assert chats(console) == []
+
+    def test_logs_hold_no_personal_details(self, console, caplog):
+        caplog.set_level(logging.DEBUG)
+        logging.getLogger("httpx").setLevel(logging.WARNING)
+        awb = load(console)
+        console.tms.fail_next(Fault.CONNECT_ERROR, times=1000)
+        contact(console, awb)
+        console.tms.clear_faults()
+        console.clock.sleep(60)
+        _, chat = started(console, contact(console, awb))
+        phone = console.tms.shipments[awb]["customer"]["phone"]
+        assert [x for x in ("Zubeida", "Lotus Gali", phone, chat.public_id) if x in caplog.text] == []

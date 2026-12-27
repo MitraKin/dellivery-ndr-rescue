@@ -12,13 +12,5 @@
 </section>
 <section>
   <h3>Timeline of the shipment</h3>
-  <ol class="timeline">
-    {% for event in chat.events %}
-    <li data-event="{{ event.name }}">
-      <time>{{ event.time }}</time>
-      <span>{{ event.text }}</span>
-      {% if event.detail %}<span class="detail">{{ event.detail }}</span>{% endif %}
-    </li>
-    {% endfor %}
-  </ol>
+  {% with events = chat.events %}{% include "console_timeline.html" %}{% endwith %}
 </section>

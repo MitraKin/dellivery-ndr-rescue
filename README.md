@@ -12,6 +12,8 @@ When a cash-on-delivery delivery fails, this agent chats with the customer in En
 
 **Customer chat:** in the console, choose a reason and a language under "Test chat" and press **Start a test chat**. On the chat's page, press **Open the customer's page** and answer as the customer. The booking then shows in the console.
 
+**Deliveries without a chat:** the "Not contacted yet" tab lists every failed delivery that never had one. Open a delivery to see its details and timeline, and press **Start chat** to contact that customer. It opens our web chat only, and only between 9 am and 9 pm.
+
 **With your own sandbox key:** start a chat for one of its shipments through the test hook.
 
 ```bash
@@ -34,7 +36,7 @@ The last reply holds a `conversation_id`. The customer's page is `$APP/chat/<con
 | M2 TMS integration: retries, backoff, rate limit, pages, idempotent writes | Done | `app/tms/` |
 | M3 Conversation agent, four languages, one reminder, polite closing | Done | `app/agent/` |
 | M4 Write-back and timeline per shipment | Done | `app/tms/writes.py`, `app/timeline.py` |
-| M5 Ops console: live list, filters, takeover, metrics | Done | `app/api/console.py`, `app/metrics.py` |
+| M5 Ops console: live list, filters, takeover, metrics, deliveries without a chat | Done | `app/api/console.py`, `app/metrics.py` |
 | M6 Masking, no promises, STOP | Done | `app/llm/masking.py`, `app/agent/optouts.py` |
 | G1 Eval harness and ₹ cost per rescue | Done | `evals/` |
 | G2 Settings per brand | Done. The ten brand files allow everything | `config/brands/` |
@@ -104,7 +106,7 @@ curl -X POST http://localhost:8080/api/cron/tick -H "Authorization: Bearer YOUR_
 ## Tests
 
 ```bash
-pytest -q                # 1,859 tests. None calls the real TMS or the real AI
+pytest -q                # 1,953 tests. None calls the real TMS or the real AI
 ruff check .
 python -m evals.run      # plays the 300 samples and 40 harder cases without a real AI
 python -m evals.run --real-ai --max-calls 300    # the same with the real AI, needs CMD_API_KEY

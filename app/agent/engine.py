@@ -33,7 +33,7 @@ from app.agent.decide import Decision, Reading, Reply, SaveResult, decide, repor
 from app.agent.desk import Desk, DeskAnswer, SaveAnswer
 from app.agent.opening import Opener, Started
 from app.agent.optouts import add_opt_out, is_opted_out, phone_hash
-from app.agent.outreach import OPEN_STATUS, FollowUps, Outreach, TestChat
+from app.agent.outreach import OPEN_STATUS, FollowUps, Outreach, StartResult, TestChat
 from app.agent.readers import Signal, read_days, read_language, read_signal, read_slots
 from app.agent.replies import ReplyKey
 from app.agent.saving import Agreement, Saver, agreed_writes, is_final
@@ -301,6 +301,10 @@ class ConversationEngine:
     def start_test_chat(self, account_id: int, reason: str, language: str, deadline: datetime) -> TestChat:
         """A person starts a chat for one failed delivery that has none. The hours of contact don't apply to it."""
         return self._outreach.start_test_chat(account_id, reason, language, deadline)
+
+    def start_chat(self, ndr_pk: int, deadline: datetime) -> StartResult:
+        """A person asks for the chat of one failed delivery. The hours of contact apply, as they do to new chats."""
+        return self._outreach.start_chat(ndr_pk, deadline)
 
     # Scheduled work
 

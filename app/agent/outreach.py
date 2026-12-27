@@ -49,7 +49,8 @@ START_BATCH = 10
 # The shipment status of an NDR the customer can still be rescued from.
 OPEN_STATUS = "NDR"
 # A failure counts from when the TMS says it was attempted, or from when we received it if it gives no time.
-_FAILED_AT = func.coalesce(Ndr.attempted_at, Ndr.received_at)
+# Public, so that the console sorts the deliveries that have no chat in the same order.
+FAILED_AT = func.coalesce(Ndr.attempted_at, Ndr.received_at)
 
 _log = logging.getLogger(__name__)
 
@@ -75,6 +76,25 @@ class TestChat:
     """What a test chat press led to, and the id of the new chat when one was opened."""
 
     outcome: TestOutcome
+    conversation_id: int | None = None
+
+
+class StartOutcome(Enum):
+    """What a press for one delivery's chat led to. The values are the words the console's answer uses."""
+
+    STARTED = "started"
+    HAS_CHAT = "has_chat"
+    NIGHT = "night"
+    NOT_NEEDED = "not_needed"
+    TMS_DOWN = "tms_down"
+    NOT_FOUND = "not_found"
+
+
+@dataclass(frozen=True)
+class StartResult:
+    """What a press led to, and the id of the chat that was started or is already there, when there is one."""
+
+    outcome: StartOutcome
     conversation_id: int | None = None
 
 
@@ -157,6 +177,37 @@ class Outreach:
                 return TestChat(TestOutcome.STARTED, conversation_id)
         return TestChat(TestOutcome.TMS_DOWN)
 
+    def start_chat(self, ndr_pk: int, deadline: datetime) -> StartResult:
+        """Start the chat of one failed delivery that a person asked for, unless it needs none.
+
+        The checks run in this order and the first that decides is the answer. The TMS is read with no transaction
+        open, and nothing is saved unless a chat is opened or the answer needs a mark on the delivery.
+        """
+        with self._sessions() as s:
+            ndr = s.get(Ndr, ndr_pk)
+            if ndr is None:
+                return StartResult(StartOutcome.NOT_FOUND)
+            current = current_chat(s, ndr_pk)
+            account_id, awb, settled = ndr.account_id, ndr.awb, ndr.outreach_done_at is not None
+        if current is not None:
+            return StartResult(StartOutcome.HAS_CHAT, current)
+        if not _may_contact(self._clock.now()):
+            return StartResult(StartOutcome.NIGHT)
+        if settled:
+            return StartResult(StartOutcome.NOT_NEEDED)
+        shipment = self._saver.read_shipment(account_id, awb, deadline)
+        if shipment is None:
+            return StartResult(StartOutcome.TMS_DOWN)
+        started = self._open_unless_settled(account_id, ndr_pk, shipment)
+        if started is not None:
+            return StartResult(StartOutcome.STARTED, started)
+        # Someone else may have opened a chat while the TMS was read, so the chat is looked for once more.
+        with self._sessions() as s:
+            current = current_chat(s, ndr_pk)
+        if current is not None:
+            return StartResult(StartOutcome.HAS_CHAT, current)
+        return StartResult(StartOutcome.NOT_NEEDED)
+
     def _unstarted(self, account_id: int, *clauses: ColumnElement[bool]) -> Select[tuple[int, str]]:
         """The failed deliveries of this account with no chat and no decision yet, plus the given conditions."""
         return select(Ndr.id, Ndr.awb).where(
@@ -169,7 +220,7 @@ class Outreach:
     def _new_failures(self, account_id: int) -> list[tuple[int, str]]:
         """The oldest recent failed deliveries of this account with no chat of any kind and no decision yet."""
         since = self._clock.now() - timedelta(hours=self._auto_start_hours)
-        query = self._unstarted(account_id, since <= _FAILED_AT).order_by(_FAILED_AT, Ndr.id).limit(START_BATCH)
+        query = self._unstarted(account_id, since <= FAILED_AT).order_by(FAILED_AT, Ndr.id).limit(START_BATCH)
         with self._sessions() as s:
             return [(row.id, row.awb) for row in s.execute(query)]
 
@@ -180,7 +231,7 @@ class Outreach:
             clauses.append(Ndr.reason_code == reason)
         if language:
             clauses.append(Ndr.preferred_language == language)
-        query = self._unstarted(account_id, *clauses).order_by(_FAILED_AT.desc(), Ndr.id.desc()).limit(1)
+        query = self._unstarted(account_id, *clauses).order_by(FAILED_AT.desc(), Ndr.id.desc()).limit(1)
         with self._sessions() as s:
             row = s.execute(query).first()
         return None if row is None else (row.id, row.awb)
@@ -327,6 +378,12 @@ def _may_contact(now: datetime) -> bool:
 def _has_chat(s: Session, ndr_pk: int) -> bool:
     """True if the NDR has a chat of any kind, including one that was replaced."""
     return s.scalar(select(Conversation.id).where(Conversation.ndr_pk == ndr_pk).limit(1)) is not None
+
+
+def current_chat(s: Session, ndr_pk: int) -> int | None:
+    """The id of the NDR's current chat, the one that was not replaced, or None if it has none."""
+    query = select(Conversation.id).where(Conversation.ndr_pk == ndr_pk, Conversation.replaced_at.is_(None))
+    return s.scalar(query.limit(1))
 
 
 def _arranged(s: Session, ndr_pk: int) -> bool:

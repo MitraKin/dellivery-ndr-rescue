@@ -344,3 +344,24 @@ textarea {
   flex-direction: row;
   align-items: center;
 }
+
+/* Deliveries with no chat yet. A settled one needs no chat, so it is shown quietly. */
+td.new {
+  font-weight: 600;
+}
+
+td.settled {
+  color: #4b5563;
+}
+
+/* The start button, with its note under it. */
+.start {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.start .note {
+  margin: 0;
+}

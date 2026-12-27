@@ -2,9 +2,14 @@
   {% for tab in board.tabs %}
   <a href="{{ tab.href }}" data-tab="{{ tab.key }}" data-count="{{ tab.count }}"{% if tab.active %} aria-current="page"{% endif %}>{{ tab.label }} <span>{{ tab.count }}</span></a>
   {% endfor %}
+  <a href="{{ board.new_tab.href }}" data-view="new" data-count="{{ board.new_tab.count }}"{% if board.new_tab.active %} aria-current="page"{% endif %}>{{ board.new_tab.label }} <span>{{ board.new_tab.count }}</span></a>
 </nav>
 
+{% if board.deliveries %}
+<p class="summary">{{ board.total }} deliver{{ "y" if board.total == 1 else "ies" }}</p>
+{% else %}
 <p class="summary">{{ board.total }} chat{% if board.total != 1 %}s{% endif %}</p>
+{% endif %}
 
 <table>
   <thead>
@@ -16,13 +21,18 @@
       <th scope="col">Reason</th>
       <th scope="col">Language</th>
       <th scope="col">Status</th>
-      <th scope="col">Last message</th>
+      <th scope="col">{{ "Failed" if board.deliveries else "Last message" }}</th>
     </tr>
   </thead>
   <tbody>
     {% for row in board.rows %}
+    {% if board.deliveries %}
+    <tr data-delivery="{{ row.id }}" data-status="{{ row.status }}">
+      <td><a href="/console/deliveries/{{ row.id }}">{{ row.awb }}</a></td>
+    {% else %}
     <tr data-chat="{{ row.id }}" data-status="{{ row.status }}">
       <td><a href="/console/conversations/{{ row.id }}">{{ row.awb }}</a></td>
+    {% endif %}
       <td>{{ row.customer }}</td>
       <td>{{ row.city }}</td>
       <td>{{ row.brand }}</td>
@@ -32,7 +42,7 @@
       <td>{{ row.ago }}</td>
     </tr>
     {% else %}
-    <tr><td colspan="8" class="empty">No chats match these filters.</td></tr>
+    <tr><td colspan="8" class="empty">{{ "No deliveries match these filters." if board.deliveries else "No chats match these filters." }}</td></tr>
     {% endfor %}
   </tbody>
 </table>

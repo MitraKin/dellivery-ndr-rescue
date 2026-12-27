@@ -1,0 +1,9 @@
+<ol class="timeline">
+  {% for event in events %}
+  <li data-event="{{ event.name }}">
+    <time>{{ event.time }}</time>
+    <span>{{ event.text }}</span>
+    {% if event.detail %}<span class="detail">{{ event.detail }}</span>{% endif %}
+  </li>
+  {% endfor %}
+</ol>

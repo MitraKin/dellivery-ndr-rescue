@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>{{ delivery.shipment.awb }} · Ops console</title>
+  <link rel="stylesheet" href="/static/console.css">
+</head>
+<body>
+  <header>
+    <h1>Ops console</h1>
+    <form method="post" action="/console/logout">
+      <button type="submit">Log out</button>
+    </form>
+  </header>
+  <main>
+    <p><a href="/console?status=new">Not contacted yet</a></p>
+    <h2>{{ delivery.shipment.awb }}</h2>
+    {% if refused %}<p class="error" role="alert" data-answer="{{ refused.value }}">{{ refused_words }}</p>{% endif %}
+    <dl class="shipment">
+      <dt>Customer</dt><dd>{{ delivery.shipment.customer }}</dd>
+      <dt>Phone</dt><dd>{{ delivery.shipment.phone }}</dd>
+      <dt>Address</dt><dd>{{ delivery.shipment.address }}</dd>
+      <dt>Brand</dt><dd>{{ delivery.shipment.brand }}</dd>
+      <dt>Reason</dt><dd>{{ delivery.shipment.reason }}</dd>
+      <dt>Language</dt><dd>{{ delivery.shipment.language }}</dd>
+      <dt>Cash to collect</dt><dd>₹{{ delivery.shipment.cod_amount }}</dd>
+      <dt>Courier remark</dt><dd>{{ delivery.shipment.remark }}</dd>
+      <dt>Failed attempt (IST)</dt><dd>{{ delivery.shipment.attempted }}</dd>
+    </dl>
+
+    {% if delivery.settled %}
+    <p class="note">No chat needed.</p>
+    {% else %}
+    <form class="start" method="post" action="/console/deliveries/{{ delivery.number }}/chat">
+      <button type="submit">Start chat</button>
+      <p class="note">This opens our web chat. It sends nothing to a real phone.</p>
+    </form>
+    {% endif %}
+
+    <h3>Timeline of the shipment</h3>
+    {% with events = delivery.events %}{% include "console_timeline.html" %}{% endwith %}
+  </main>
+</body>
+</html>

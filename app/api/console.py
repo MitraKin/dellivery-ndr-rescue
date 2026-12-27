@@ -1,7 +1,9 @@
-"""The ops console, for desk staff: a login, a live list of every current chat, and one chat's page.
+"""The ops console, for desk staff: a login, a live list of every current chat and of the deliveries without
+a chat, and one page for each chat and each delivery.
 
-The pages only read the database. The list is built with three queries at most, however many chats
-there are, and a chat's page with four. The desk's buttons go to the engine, which decides again on
+The pages only read the database. The list that reloads is built with three queries at most, however many
+chats or deliveries there are. The whole console page adds one more for its filter choices. A chat's page
+takes four queries, and a delivery's page three. The desk's buttons go to the engine, which decides again on
 every press, because the page they were pressed on may be old. Saving a result by hand is one of them.
 """
 
@@ -19,7 +21,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.routing import APIRoute
 from jinja2 import Environment, FileSystemLoader
 from pydantic import BaseModel
-from sqlalchemy import ColumnElement, Select, and_, case, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, case, exists, func, or_, select
 from sqlalchemy.engine import Row
 from sqlalchemy.orm import Session
 from starlette.datastructures import QueryParams
@@ -41,10 +43,11 @@ from app.agent.chats import (
     TAKEN_OVER,
 )
 from app.agent.desk import MESSAGE_LIMIT, DeskAnswer
+from app.agent.opening import TAMIL_CITIES, first_language
 from app.agent.optouts import is_opted_out, phone_hash
-from app.agent.outreach import TestOutcome
+from app.agent.outreach import FAILED_AT, StartOutcome, TestOutcome, current_chat
 from app.agent.readers import check_day
-from app.agent.types import Outcome, Step
+from app.agent.types import Language, Outcome, Step
 from app.api.chat import HEADERS
 from app.clock import IST
 from app.db.models import Conversation, Message, Ndr, TimelineEvent, TmsWrite
@@ -77,6 +80,9 @@ STATUS_TABS = {
     "returned": "Returned",
     "closed": "Closed",
 }
+# The deliveries that have no chat yet. It is a view of its own, not a chat status, so it is not in STATUS_TABS.
+NEW_VIEW = "new"
+NEW_LABEL = "Not contacted yet"
 PERIODS = {"today": "Today", "7d": "Last 7 days", "all": "All time"}
 DEFAULT_PERIOD = "7d"
 LANGUAGES = {"en": "English", "hi": "Hindi", "hinglish": "Hinglish", "ta": "Tamil"}
@@ -156,6 +162,14 @@ _TEST_CHAT_TEXT = {
     TestOutcome.NONE_LEFT: "No failed delivery like this is left without a chat. Choose another reason or language.",
     TestOutcome.TMS_DOWN: "The TMS could not be reached. No chat was started. Try again in a moment.",
 }
+# Why a press for one delivery's chat did not start one. A started one, or one that exists, leads to its chat.
+_NO_CHAT_TEXT = {
+    StartOutcome.NIGHT: "New chats start between 9 am and 9 pm. No chat was started.",
+    StartOutcome.TMS_DOWN: "The TMS could not be reached. No chat was started. Try again in a moment.",
+    StartOutcome.NOT_NEEDED: (
+        "No chat was started. The customer opted out, or this delivery is closed or already arranged."
+    ),
+}
 # Cookies and addresses come from outside. Python refuses to turn thousands of digits into a number.
 _DIGITS = re.compile(r"[0-9]{1,12}")
 # The largest id the database column holds.
@@ -221,9 +235,11 @@ class _Row:
 
 @dataclass(frozen=True)
 class _Board:
-    """The tabs and one page of rows, with the links between pages."""
+    """The tabs and one page of rows, with the links between pages. The rows are deliveries when `deliveries` is set."""
 
     tabs: list[_Tab]
+    new_tab: _Tab
+    deliveries: bool
     rows: list[_Row]
     total: int
     poll: str
@@ -275,6 +291,16 @@ class _Event:
     text: str
     detail: str
     time: str
+
+
+@dataclass(frozen=True)
+class _Delivery:
+    """One failed delivery with no chat, as its own page shows it. It has no messages, only the timeline."""
+
+    number: int
+    shipment: _Shipment
+    events: list[_Event]
+    settled: bool
 
 
 @dataclass(frozen=True)
@@ -488,7 +514,7 @@ def rows(request: Request) -> HTMLResponse:
 
 @router.get("/console/metrics")
 def metrics(request: Request) -> HTMLResponse:
-    """Only the rescue figures. They load by themselves, so that the list stays at its three queries."""
+    """Only the rescue figures. They load by themselves, so that the list stays quick."""
     filters = _filters(request.query_params)
     since = period_start(filters.period, request.app.state.clock.now())
     scope = Scope(since, filters.brand, filters.reason, filters.language)
@@ -508,6 +534,28 @@ def conversation(request: Request, number: str) -> HTMLResponse:
 def conversation_live(request: Request, number: str) -> HTMLResponse:
     """Only the messages and the timeline, which the page asks for again every 5 seconds."""
     return _chat_page(request, number, "console_live.html")
+
+
+@router.get("/console/deliveries/{number}")
+def delivery(request: Request, number: str) -> Response:
+    """One failed delivery that has no chat: its shipment and timeline. If it has a chat, that chat is shown."""
+    return _delivery_page(request, number)
+
+
+@router.post("/console/deliveries/{number}/chat")
+def start_delivery_chat(request: Request, number: str) -> Response:
+    """The desk starts the chat of one delivery. It opens our web chat and sends nothing to a real phone."""
+    ndr_id = _chat_id(number)
+    if ndr_id is None:
+        return _render("not_found.html", status_code=404)
+    state = request.app.state
+    deadline = state.clock.now() + timedelta(seconds=TEST_CHAT_SECONDS)
+    found = state.engine.start_chat(ndr_id, deadline)
+    if found.conversation_id is not None:
+        return _to_chat(found.conversation_id)
+    if found.outcome is StartOutcome.NOT_FOUND:
+        return _render("not_found.html", status_code=404)
+    return _delivery_page(request, number, status_code=409, refused=found.outcome)
 
 
 @router.post("/console/conversations/{number}/takeover")
@@ -616,6 +664,45 @@ def _detail(s: Session, box: SecretBox, conversation_id: int, now: datetime, *, 
     )
 
 
+def _to_chat(chat_id: int) -> RedirectResponse:
+    """Sends the desk to a chat's page. A redirect, so that reloading the page does not press again."""
+    return RedirectResponse(f"/console/conversations/{chat_id}", status_code=303, headers=HEADERS)
+
+
+def _delivery_page(
+    request: Request, number: str, status_code: int = 200, refused: StartOutcome | None = None
+) -> Response:
+    """A delivery's page. A delivery that has a current chat leads to that chat instead."""
+    ndr_id = _chat_id(number)
+    if ndr_id is None:
+        return _render("not_found.html", status_code=404)
+    state = request.app.state
+    with state.sessions() as s:
+        found = _delivery_detail(s, ndr_id)
+        chat = None if found is None else current_chat(s, ndr_id)
+    if found is None:
+        return _render("not_found.html", status_code=404)
+    if chat is not None:
+        return _to_chat(chat)
+    words = _NO_CHAT_TEXT[refused] if refused else ""
+    return _render("console_delivery.html", status_code, delivery=found, refused=refused, refused_words=words)
+
+
+def _delivery_detail(s: Session, ndr_id: int) -> _Delivery | None:
+    """Two queries: the delivery and its timeline. The timeline is the shipment's, as on a chat's page."""
+    ndr = s.get(Ndr, ndr_id)
+    if ndr is None:
+        return None
+    language = first_language(ndr.preferred_language, ndr.city).value
+    events = s.scalars(select(TimelineEvent).where(TimelineEvent.ndr_pk == ndr.id).order_by(TimelineEvent.id))
+    return _Delivery(
+        number=ndr.id,
+        shipment=_shipment(ndr, language),
+        events=[_event(event) for event in events],
+        settled=ndr.outreach_done_at is not None,
+    )
+
+
 def _booked() -> ColumnElement[bool]:
     """True if a booking or a return of this NDR exists that the TMS has not refused."""
     return (
@@ -702,7 +789,7 @@ def _filters(params: QueryParams) -> _Filters:
     status = params.get("status", "")
     period = params.get("period", "")
     return _Filters(
-        status=status if status in STATUS_TABS else "",
+        status=status if status in STATUS_TABS or status == NEW_VIEW else "",
         brand=_text(params, "brand"),
         reason=_text(params, "reason"),
         language=_text(params, "language"),
@@ -730,16 +817,21 @@ def _page(text: str) -> int:
 
 
 def _board(s: Session, now: datetime, filters: _Filters) -> _Board:
-    """The tabs and one page of rows, with at most two queries."""
+    """The tabs and one page of rows, with at most three queries: the chat counts, the deliveries count, one page."""
     counts = _counts(s, filters)
-    total = counts.get(filters.status, 0) if filters.status else sum(counts.values())
+    uncontacted = _uncontacted(s, filters)
+    deliveries = filters.status == NEW_VIEW
+    total = uncontacted if deliveries else _chat_total(counts, filters)
     found: list[Row] = []
     # Past the last page there is nothing to fetch. This also keeps huge page numbers out of SQL.
     if (filters.page - 1) * PAGE_SIZE < total:
-        found = list(s.execute(_listing(filters)).all())
+        found = list(s.execute(_deliveries_listing(filters) if deliveries else _listing(filters)).all())
+    new_tab = _Tab(NEW_VIEW, NEW_LABEL, uncontacted, filters.query(status=NEW_VIEW, page=1), deliveries)
     return _Board(
         tabs=_tabs(counts, filters),
-        rows=[_row(item, now) for item in found],
+        new_tab=new_tab,
+        deliveries=deliveries,
+        rows=[_delivery_row(item, now) if deliveries else _row(item, now) for item in found],
         total=total,
         poll=filters.query("/console/rows"),
         prev_href=filters.query(page=filters.page - 1) if filters.page > 1 else None,
@@ -747,10 +839,15 @@ def _board(s: Session, now: datetime, filters: _Filters) -> _Board:
     )
 
 
+def _chat_total(counts: dict[str, int], filters: _Filters) -> int:
+    """How many chats the list has: those of the chosen status tab, or every chat when no tab is chosen."""
+    return counts.get(filters.status, 0) if filters.status else sum(counts.values())
+
+
 def _tabs(counts: dict[str, int], filters: _Filters) -> list[_Tab]:
     """The status tabs. Their counts ignore the status tab itself, but keep the other filters."""
     tabs = []
-    for key, label in {"all": "All", **STATUS_TABS}.items():
+    for key, label in {"all": "All chats", **STATUS_TABS}.items():
         status = "" if key == "all" else key
         count = sum(counts.values()) if key == "all" else counts.get(key, 0)
         tabs.append(_Tab(key, label, count, filters.query(status=status, page=1), filters.status == status))
@@ -812,17 +909,64 @@ def _choices(s: Session) -> tuple[list[str], list[str]]:
 
 
 def _scope(filters: _Filters) -> list[ColumnElement[bool]]:
-    """The conditions every query shares. Only the current chat of each shipment counts."""
-    clauses: list[ColumnElement[bool]] = [Conversation.replaced_at.is_(None)]
+    """The conditions every chat query shares. Only the current chat of each shipment counts."""
+    return [Conversation.replaced_at.is_(None), *_shipment_filters(filters, Conversation.language)]
+
+
+def _shipment_filters(filters: _Filters, language: ColumnElement[str]) -> list[ColumnElement[bool]]:
+    """The filters the desk typed. The language is the one the chat has, or would start in."""
+    clauses: list[ColumnElement[bool]] = []
     if filters.brand:
         clauses.append(Ndr.brand == filters.brand)
     if filters.reason:
         clauses.append(Ndr.reason_code == filters.reason)
     if filters.language:
-        clauses.append(Conversation.language == filters.language)
+        clauses.append(language == filters.language)
     if filters.awb:
         clauses.append(Ndr.awb.ilike(_contains(filters.awb), escape="\\"))
     return clauses
+
+
+def _delivery_scope(filters: _Filters) -> list[ColumnElement[bool]]:
+    """The conditions for the deliveries with no chat of any kind, settled ones included."""
+    return [~exists().where(Conversation.ndr_pk == Ndr.id), *_shipment_filters(filters, _start_language())]
+
+
+def _start_language() -> ColumnElement[str]:
+    """The language a chat would start in, worked out in SQL. The same rule as first_language, which shows it."""
+    spoken = [language.value for language in Language]
+    return case(
+        (Ndr.preferred_language.in_(spoken), Ndr.preferred_language),
+        (Ndr.city.in_(sorted(TAMIL_CITIES)), Language.TA.value),
+        else_=Language.EN.value,
+    )
+
+
+def _uncontacted(s: Session, filters: _Filters) -> int:
+    """How many deliveries have no chat, within the other filters. Settled ones count too. One query."""
+    return s.scalar(select(func.count(Ndr.id)).where(*_delivery_scope(filters))) or 0
+
+
+def _deliveries_listing(filters: _Filters) -> Select:
+    """One page of deliveries with no chat: the ones not contacted yet first, then the newest failure."""
+    settled = Ndr.outreach_done_at.is_not(None)
+    status = case((settled, "settled"), else_="new")
+    stmt = select(
+        Ndr.id,
+        Ndr.awb,
+        Ndr.customer_name,
+        Ndr.city,
+        Ndr.brand,
+        Ndr.reason_code,
+        Ndr.preferred_language,
+        status.label("status"),
+        FAILED_AT.label("failed_at"),
+    ).where(*_delivery_scope(filters))
+    return (
+        stmt.order_by(case((settled, 1), else_=0), FAILED_AT.desc(), Ndr.id.desc())
+        .offset((filters.page - 1) * PAGE_SIZE)
+        .limit(PAGE_SIZE)
+    )
 
 
 def _contains(text: str) -> str:
@@ -897,6 +1041,23 @@ def _row(item: Row, now: datetime) -> _Row:
         status=item.status,
         status_text=_status_text(item),
         ago=_ago(item.last_at, now),
+    )
+
+
+def _delivery_row(item: Row, now: datetime) -> _Row:
+    """One delivery with no chat. The language shown is the one its chat would start in."""
+    language = first_language(item.preferred_language, item.city).value
+    return _Row(
+        id=item.id,
+        awb=item.awb,
+        customer=item.customer_name,
+        city=item.city or "",
+        brand=item.brand,
+        reason=_reason_label(item.reason_code),
+        language=LANGUAGES[language],
+        status=item.status,
+        status_text="No chat needed" if item.status == "settled" else NEW_LABEL,
+        ago=_ago(item.failed_at, now),
     )
 
 

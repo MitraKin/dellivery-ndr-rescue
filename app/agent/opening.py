@@ -68,7 +68,7 @@ class Opener:
         closed = not opted_out and (not is_open or self._arranged(s, ndr_pk))
         brand = self._brands.get(ndr.brand)
         opening = _opening_for(ndr.reason_code, brand.allowed, opted_out=opted_out, closed=closed)
-        language = brand.language(_first_language(ndr.preferred_language, ndr.city))
+        language = brand.language(first_language(ndr.preferred_language, ndr.city))
         conv = Conversation(
             public_id=secrets.token_urlsafe(24),
             ai_session_id=secrets.token_urlsafe(24),
@@ -109,7 +109,7 @@ class Opener:
         return found is not None
 
 
-def _first_language(preferred: str | None, city: str | None) -> Language:
+def first_language(preferred: str | None, city: str | None) -> Language:
     """The customer's language if we speak it. Otherwise Tamil for Chennai and Coimbatore, English elsewhere."""
     for language in Language:
         if language.value == preferred:
