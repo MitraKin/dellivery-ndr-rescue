@@ -11,15 +11,20 @@ from typing import NamedTuple
 
 from app.agent.address import may_hold_address
 from app.agent.text import ascii_digits, plain
+from app.llm.places import find_places, ordinary_word_left
 
 
 @dataclass(frozen=True)
 class KnownDetails:
-    """The personal details we already hold for this customer, to be removed from their text."""
+    """The personal details we already hold for this customer, to be removed from their text.
+
+    address_expected is True when our last question was about the address, so a message is read as a place.
+    """
 
     name: str
     phone: str
     address_line1: str | None
+    address_expected: bool = False
 
 
 @dataclass(frozen=True)
@@ -86,6 +91,11 @@ def mask(text: str, known: KnownDetails) -> MaskedText | None:
     if _needs_refusal(partly_masked) or _needs_refusal(text):
         return None
     hidden += _name_spans(text, known.name)
+    places = find_places(text, known.address_expected)
+    # With no ordinary word left, the message says nothing we can act on, so we ask for the address again.
+    if places and not ordinary_word_left(text, [(h.start, h.end) for h in hidden] + places):
+        return None
+    hidden += [_Hide(start, end, "[ADDRESS]") for start, end in places]
     return MaskedText(_render(text, hidden))
 
 

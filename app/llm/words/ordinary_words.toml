@@ -1,0 +1,72 @@
+# Words that say nothing about a place or a person. In a message about a place, every other word is hidden.
+# A missing word only means that one word too many is hidden. Never add a name, a place, or a word that is often
+# part of one, such as shanti, green, lotus, park, city or new.
+
+# Compared as whole words, without capitals.
+latin = """
+aapse alright arre baat beech bought brand bunch char drop eight ek evng five four gadhe gussa hafte hata haven hear hell hmm itna ji jo karni khao kl link list missed morons na nine paanch person pichle pls rakhta recommend seven six sometime supposed teen teesri ten third three tmrw two upset wahi waste wasting
+a able about aa aaj aana aane aao aap aapka aapke aapki aapko aaram aata aate aati aaya aaye aayega aayenge ab abhi above accept accha
+achha actually address after afternoon again agar agla agle ago ahead all allowed almost alone already also although always am an and
+andar any anymore anyone anything anytime apna apne apni aram are around as ask at aur available avoid away baad baar back bad bahar
+bahut baje band bas batao bata bataiye batana be because been before behen behind bekaar better between bhai bhaiya bhaiyya bhej bheja bhejna
+bhejo bhi bhijwa big book booked booking both boy bring brother bus busy but buy by call called calling came can cancel cannot card
+cash chahiye chalega change charge check chhod chhutti chhutta close closed cod collect come coming company complaint confirm
+correct cost could courier customer daal dad daughter day days de deal dedo dekh dekho delay deliver delivered delivery deliveries dena
+deta did didn different din discount diya diye do does doesn doing don done door dono dopahar down driver dusra dusre dusri early
+either ek else email evening ever every everyone exactly exchange fail failed family far fast father fee few fine first fir for free friday
+friend from full gate gaya gaye gayi get getting ghar ghante ghanta give given go going gone good got gpay great guard ha haan had hai
+hain half ham hamara hamare hamari hand handed happy has have he hello help her here hi him his ho hoga hogi hold holiday home hoon hota
+hoti hour hours how hu hua hui hum humara humare humko husband i idhar if ill in inside instead into is isko issue it item its iska jaa jab jaldi
+jana jane jao jaldi jaye jayega jayenge jaun just k ka kab kabhi kahan kaise kal kam kar karke karna karne karo karta karte karunga karungi
+kaun ke keep key kharab khud ki kindly kisi kiya kiye know ko koi konsa kripya kuch kya kyo kyon kyun last late later lao le leave left lega
+lekar lekin lena lenge less let lift like little log long look lot lunch lunga lungi ma maam machine madam main maine make man many mat may
+maybe me mein meeting mera mere meri message milega mila milna minute minutes mistake moment monday money month more morning mother move moved moving
+much mujhe mummy must my nahi nahin nai naya naye nayi neeche need neighbour neighbor never new next ni nikal nikalna no nobody noon not note nothing now number
+o of off office offline ok okay old on once one online only open option or order ordered orders other our out outside over own p paas package paid paisa paise
+papa par parcel parso parson parsu pata pay paying payment pe peeche pehle people per phir phone pick pincode place plan please plz pm possible
+prepaid price problem product purana purane purani put question quick raat rakh rakho rahega raha rahe rahi rahta rahte rahti rahunga reach reached ready really receive received
+refund refuse rehta rehte rehti remind reply return returned right ring rs rupaye rupees sab sabse safe said sakta sakte sakti same samne samay saturday say se
+second security see send sent service shaam sham shift shifted should shukriya shukravar side since sir sister sit slot so somebody someone something son soon sorry
+sleep somwar stairs stay staying stop subah such sunday sure take taken tak talk tarikh tell than thank thanks that the theek thik their them then there these they thi thing
+think this those thoda three through thursday time times to today together toh told tomorrow tonight too took town tum tuesday turn two unavailable uncle under
+unhe unko until up upar upi upstairs ur us usko use ho very via vo wait waha wahan waiting wala wale wali want wanted wants was wasn watchman way we wednesday week
+weekend well went were what when where which while who why wife will wish with within without wo woh won work working works would wrong yaar yahan yaha ye yeh yes
+yesterday yet you your aajkal hospital ghanton shaadi village travel travelling traveling location live lives living lived lagega lage laga lagta
+wapas vapas mana galat sahi pura poora poori puri likha likh likhna t s m re ll ve d till tha thi rang ring bell lied lie locked lock bol bolo raha gaon rest whole people idiot idiots useless bekar match cricket score won winner lost jeeta jhooth jhoot angry stupid nonsense worst pathetic shame fraud cheat cheating bakwas pagal dimaag pareshan tang matlab samajh samjhe karwao karwa karao dila dilao mangaya mangwaya manga order kabse chor weather movie song joke news game cook recipe loan job sorted already wrongly received rider gone ghanti darwaza darwaze taala tala lekin magar kyunki isliye agey aage baarish barish train flight metro morning anybody nobody hands empty full broken damaged torn size colour color shirt shoes box parcel invoice bill receipt otp number code cannot couldn didnt dont wasnt isnt havent wont im ive diye jagah pahunch pahunche ruk ruko rukna rukiye baith khali milo mil denge doonga dunga dungi doongi
+"""
+
+hindi = """
+अरे आएगी आठ आपसे इतना एकदम करनी कह खुला गधे गाड़ी गुस्सा गूगल ग्यारह चलेगा चार चाहते छह जाए जी जो तीन तीसरी दस दो नौ पाँच पांच पिछले पेमेंट बर्बाद बार बारह बिल्कुल बीच बेहतर मँगवाया मतलब मीटिंग रखता रहेगा रास्ते रुकिए लगता लिस्ट वही सात हटा हफ्ते
+अंदर अगर अगला अगले अच्छा अपना अपनी अपने अब अभी आ आइए आइएगा आई आऊँगा आऊंगा आए आएगा आएँ आगे आज आता आती आते आना आने आप आपका आपकी आपके आपको आया आये आराम आओ
+इधर इस इसका इसकी इसके इसको इसे उस उसका उसकी उसके उसको उसे उन उनका उनको ऊपर एक ऐसा और ऑनलाइन ऑफिस ऑफ़िस ऑर्डर कब कभी कम कर करके करता करती करते करना करने करूँगा करूंगा
+करें करो कल कहाँ कहां का काम कार्ड कि किया किए किसी की कीजिए कुछ कृपया के कैंसिल कैसे कैश को कोई कौन क्या क्यों खराब खुद गए गया गई गलत घंटा घंटे घर चाहिए चाहता चाहती
+छुट्टी छूट छोड़ जगह जब जल्दी जा जाइए जाएगा जाएँ जाओ जाता जाना जाने जीता ज्यादा ठीक डिलीवरी डिस्काउंट तक तब तारीख तुम तो था थी थे थोड़ा दफ्तर दिन दिया दीजिए दीजिएगा
+दूसरा दूसरी दूसरे दे देंगे देना देर दो दोनों दोपहर धन्यवाद न नंबर नकद नमस्ते नया नये नए नयी नई नहीं ना निकल नीचे ने पड़ोसी पता पते पत्नी पति पर परसों परेशान पहले पहुँच
+पहुंच पापा पार्सल पास पिन पिनकोड पीछे पुराना पुराने पुरानी पूरा पे पैसा पैसे फिर फ़ोन फोन बंद बच्चे बजे बता बताइए बताओ बस बहन बहुत बात बाद बाहर बेकार बेटा बेटी बोल बोला भाई
+भी भुगतान भेज भेजना भेजिए भेजें भेजो मत मना मम्मी माँ मां माफ़ माफ मिल मिला मिलेगा मुझे में मेरा मेरी मेरे मैं मैंने मैच मैसेज यह यहाँ यहां ये रख रखना रद्द रहता रहती रहते
+रहा रहूँगा रहूंगा रहे रही रात रिटर्न रिफंड रुपये रुपए रुक लिंक लिया लीजिए लूँगा लूंगा ले लेकिन लेना लोग वजह वहाँ वहां वाला वाली वाले वापस वो वह व्यस्त शादी शाम शिफ्ट शुक्रिया
+सकता सकती सकते सब समय सही साथ सामने सुबह से सर सॉरी हम हमारा हमारी हमारे हमें हाँ हां ही हुआ हुई हुए हूँ हूं है हैं हो होगा होगी होना गार्ड गेट लिफ्ट लिफ़्ट
+रविवार सोमवार मंगलवार बुधवार गुरुवार शुक्रवार शनिवार गाँव गांव दें मिलना मिलेंगे घंटी दरवाज़ा दरवाजा अस्पताल काल कॉल एड्रेस
+"""
+
+# Compared with the beginning of a word, because Tamil words take endings.
+tamil = """
+timeல அஞ்சு அதான் ஆறு இரண்ட இரண்டு இருந்து ஊரில் எட்டு எதுவும் எல்லாரும் ஏழு ஐந்து ஒன்பது ஒன்றிலிருந்து கடைசி கல்யாண கொள்ள கோபத்தில் சனிக்கிழமை சீக்கிரம் சொல்றீங்க சொல்றேனே ஜிபே தங்கைக்கு தடவை தப்பான திற தொடர்பு நம்பருக்கு நம்பரை நான்கு நாலு நேரத்தை பத்து பூட்டி போதும் போல மாட்டேன் மீட்டிங் முட்டாள்கள் முதல் மூணாவது மூணு மூன்று யாரிடம் யாரும் ரெண்டு லிஸ்டிலிருந்து வச்சு வீட்டுக்கு வீணாக்காதீங்க வெயிட்
+அங்க அங்கு அடுத்த அண்ண அது அதை அந்த அனுப்ப அப்ப அப்பா அப்புறம் அம்மா அலுவலக அல்ல அவங்க அவர் அவ வேற ஆகு ஆனா ஆன்லைன ஆபிஸ ஆபீஸ ஆம ஆம் ஆர்டர் ஆள் இங்க இங்கு இடம் இதற்கு இது இதை இந்த
+இனி இன்னிக்கு இன்னும் இன்று இப்ப இப்போ இரவு இரு இருக்க இருந்த இல்ல இல்லை உங்க உங்கள் உட உள்ள உள்ளே ஊரு ஊர் ஊருக்கு எங்க எங்கள் எங்கே எடுக்க எடுத்த எண் எத்தனை என்கிட்ட என்ன என்னிட என் எப்ப எப்படி
+எப்போ எனக்கு ஏன் ஒரு ஓகே கடன் கண்டிப்பா காசு காத்திரு கார்டு காலை கிடைக்க குடு கூப்பிட கேட் கேன்சல் கொஞ்ச கொடு கொடுக்க கொடுத்த கொண்டு சகோதர சண்டே சரி சாயங்கால சார் சீக்கிர செய்ய செய்து செய்
+செலுத்த சொல்ல சொன்ன சொல்லு தம்பி தயவு தர தள்ளுபடி தவறு தாங்க திங்கள் திருப்பி திரும்ப தேதி தொல்லை நம்பர் நல்ல நன்றி நாங்க நாங்கள் நாளை நாளைக்கு நாள் நான் நிறுத்து நேரம் நேற்று நீங்க நீங்கள் பக்கத்து
+பணம் பண்ண பழைய பார்சல் பார்க்க பிறகு பின்கோடு பின் புதிய புதன் புது பேசு பேமெண்ட் போக போங்க போட போடு போன போன் போய் மதிய மதியம் மறுநாள் மன்னி மாத்த மாற்ற மாலை முகவரி முடிய முடியும் முடியாது
+மேட்ச் மேல யார் ரத்து ரிட்டர்ன ரீஃபண்ட் ரூபாய் லிங்க் லேட் வந்த வந்து வர வரும் வரல வாங்க வாங்கு வாரம் வாருங்கள் விடு விடுமுறை வீட்டில வீட்டுல வீடு வெளிய வெளியூர் வெளியே வெள்ளி வேண்டா வேண்டும் வேணா வேணும்
+வேண வேலை வைக்க வை வியாழ செவ்வாய் சனி ஞாயிறு கீழ கதவு மணி மணிக்கு கால் டெலிவரி கொரியர் ஜெயித்த பயனற்ற இதை அதிக உடனே தப்பு
+"""
+
+# Joined to one or two digits these make a date, such as 24th.
+ordinals = "st nd rd th"
+
+# Numbers next to one of these are a time, a date or an amount. Any other number in such a message is hidden.
+units = """
+baje bje am pm oclock tarikh minute minutes min hour hours ghante ghanta ghanton din day days time times rs rupaye rupees percent
+january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec
+बजे तारीख मिनट घंटे घंटा दिन रुपये रुपए மணி மணிக்கு தேதி நிமிட நாள் ரூபாய்
+"""

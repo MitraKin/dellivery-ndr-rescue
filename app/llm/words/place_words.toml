@@ -1,0 +1,26 @@
+# A message with one of these is about a place. Then every word that is not an ordinary word is hidden.
+
+# Compared as whole words, without capitals. They stay readable, because they are not names.
+words = """
+near nearby opposite opp beside behind next landmark paas samne saamne peeche bagal nazdeek
+live lives living stay staying rehta rehti rehte rahta rahti rahte shifted shift moved address pata location
+flat house plot door makaan makan gali galli street road rd lane nagar colony sector floor building bldg apartment apartments apts apt society cross
+block tower wing villa residency room sadak mohalla marg chowk niwas nivas kunj bhavan bhawan sadan enclave vihar puram heights complex layout
+extension phase circle junction chawl pg hostel towers residence bungalow
+east west north south
+पास सामने पीछे बगल नजदीक नज़दीक निकट रहता रहती रहते शिफ्ट पता पते एड्रेस मकान गली फ्लैट फ़्लैट प्लॉट हाउस रोड लेन बिल्डिंग सोसाइटी कॉलोनी सेक्टर नगर मंजिल
+इमारत ब्लॉक सड़क अपार्टमेंट मोहल्ला मार्ग चौक निवास कुंज भवन सदन विहार एन्क्लेव पूर्व पश्चिम उत्तर दक्षिण
+"""
+
+# Compared with the beginning of a word, because Tamil words take endings.
+tamil = """
+அருகில் அருகே எதிரில் எதிரே பின்னால் பக்கத்தில் முகவரி தெரு சாலை நகர் காலனி மாடி கட்டிட பிளாட் பிளாக் அபார்ட்மெண்ட் இல்லம் நிவாஸ் ரோடு கிழக்கு மேற்கு வடக்கு தெற்கு குடியிருக்க
+"""
+
+# A word that ends like this is the name of a place, such as Ramnagar or Shivajipuram. The word itself is hidden.
+endings = "nagar puram ganj wadi pally palli halli pet pettai नगर पुरम गंज"
+
+# "mere paas cash nahi hai" means "I have no cash", so these two are not a place after a word from not_a_place_after.
+# Every other place word still is: "hamare samne" and "aapke peeche" are about a place.
+can_mean_have = "paas पास"
+not_a_place_after = "mere mera hamare humare aapke uske unke iske kiske मेरे हमारे आपके उसके उनके"

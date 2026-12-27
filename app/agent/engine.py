@@ -582,7 +582,12 @@ class ConversationEngine:
         if address.found:
             pincode_ok = self._pincode_ok(snap.account_id, address.pincode, now, deadline) if address.pincode else None
             return _Read(Reading(signal=signal, days=days, slots=slots, address=address, pincode_ok=pincode_ok))
-        known = KnownDetails(name=snap.customer_name, phone=snap.customer_phone, address_line1=snap.address_line1)
+        known = KnownDetails(
+            name=snap.customer_name,
+            phone=snap.customer_phone,
+            address_line1=snap.address_line1,
+            address_expected=_address_expected(snap.state),
+        )
         masked = mask(text, known)
         if masked is None:
             return _Read(Reading(signal=signal, days=days, slots=slots, address=address, address_unclear=True))
@@ -885,6 +890,14 @@ _PART_NAMES = {
     Ask.PINCODE: "the pincode",
     Ask.CITY: "the city",
 }
+
+
+_ADDRESS_ASKS = frozenset({Ask.LINE1, Ask.LANDMARK, Ask.PINCODE, Ask.CITY})
+
+
+def _address_expected(state: State) -> bool:
+    """True if our last question was about the address, or the customer's address is still wanted."""
+    return state.asked_for in _ADDRESS_ASKS or state.request.address_wanted
 
 
 def _asked(state: State) -> str:

@@ -1,11 +1,12 @@
-"""Day 5 test cases: the main address, the way to the customer's page, test chats and automatic chats.
+"""Day 5 test cases: the main address, the way to the customer's page, test chats, automatic chats and masking places.
 
-These tests define what the first part of Day 5 must do. The design is in features/day5/plan.md.
+These tests define what Day 5 must do. The designs are in features/day5/plan.md and 04-masking-places.md.
 Time is simulated. Nothing here calls the real TMS or the real AI. All names and addresses are invented.
 """
 
 import logging
 import re
+from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -14,8 +15,21 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event, func, select
 
 from app.db.models import AiCall, Conversation, Message, Ndr
+from app.llm.masking import MaskedText, mask
 from tests.fake_tms.server import FakeTms, Fault
-from tests.test_day2 import PERSON, TOMORROW_EVENING, TUE, WED, FakeAi, FakeClock, at, build, open_chat
+from tests.test_day2 import (
+    KNOWN,
+    PERSON,
+    TOMORROW_EVENING,
+    TUE,
+    WED,
+    FakeAi,
+    FakeClock,
+    at,
+    build,
+    open_chat,
+    sample_turns,
+)
 
 PASSWORD = "desk-password-நுழை"
 CRON = {"Authorization": "Bearer test-cron-secret"}
@@ -483,3 +497,192 @@ class TestAutomaticChats:
         auto.clock.sleep((at(WED, 9) - auto.clock.now()).total_seconds())
         run_job(auto)
         assert [found for found, _ in chats(auto)] == [awb]
+
+
+# ---------------------------------------------------------------------------
+# Feature 4. An address without a house number never reaches the AI
+# ---------------------------------------------------------------------------
+
+# A message about a place, and the words in it that must not reach the AI.
+PLACES = [
+    ("mera ghar shanti niwas ke paas hai, andheri west", ["shanti", "andheri"]),
+    ("send it to my brother in andheri east", ["andheri"]),
+    ("shanti apartments ke paas aana", ["shanti"]),
+    ("SHANTI NIWAS KE PAAS AANA", ["SHANTI"]),
+    ("new address: krishna kunj, lokhandwala complex, near the lake", ["krishna", "lokhandwala", "lake"]),
+    ("I stay opposite rose garden", ["rose", "garden"]),
+    ("deliver behind saraswati mandir", ["saraswati", "mandir"]),
+    ("12/4 rose marg", ["rose"]),
+    ("ramnagar mein hoon", ["ramnagar"]),
+    ("SBI ATM ke paas hoon", ["SBI"]),
+    ("hamare samne rose mall hai", ["rose"]),
+    ("शांति निवास के पास आना", ["शांति"]),
+    ("मेरा नया पता कृष्णा कुंज, लोखंडवाला है", ["कृष्णा", "लोखंडवाला"]),
+    ("हनुमान मंदिर के सामने आइए", ["हनुमान"]),
+    ("हमारे सामने लोटस मॉल है", ["लोटस"]),
+    ("சாந்தி இல்லம், அண்ணா நகர் மேற்கு", ["சாந்தி"]),
+    ("முருகன் கோவில் அருகில் வாங்க", ["முருகன்"]),
+]
+# An answer to "please send your house number and street", without any word that shows it is a place.
+BARE_PLACES = [
+    ("lokhandwala, andheri", ["lokhandwala", "andheri"]),
+    ("Prestige Whitefield", ["Prestige", "Whitefield"]),
+    ("जुहू तारा", ["जुहू", "तारा"]),
+    ("மயிலாப்பூர்", ["மயிலாப்பூர்"]),
+]
+# Messages with a word that can belong to a place, but without one.
+NOT_PLACES = [
+    "ghar pe nahi tha, kal aana",
+    "mere paas credit card nahi hai",
+    "flat pe koi nahi tha",
+    "kal building ke gate pe milo",
+    "address sahi hai, kal bhej do",
+    "I live alone and work late, come on sunday",
+    "next friday evening",
+    "मेरे पास क्रेडिट कार्ड नहीं है",
+    "दरवाज़ा बंद था क्या?",
+    "பக்கத்து வீட்டில் கொடுங்க",
+]
+# What a customer may want instead, when we have asked for the address.
+OTHER_WISHES = [
+    "I don't want this order any more",
+    "cancel kar do",
+    "paise kam karo to lunga",
+    "online payment karna hai",
+    "kal shaam ko aana",
+    "come on 24 december",
+    "come on 24th december",
+    "नहीं चाहिए, वापस ले जाओ",
+    "ஆர்டர் வேண்டாம், ரத்து செய்யுங்கள்",
+]
+MOVES = {"intent": "change_address"}
+
+
+def asked_for_address():
+    """What masking is told when our last question was about the address."""
+    return replace(KNOWN, address_expected=True)
+
+
+def got_through(secrets, sent):
+    return [secret for secret in secrets if secret.casefold() in sent.casefold()]
+
+
+def sent_to_ai(desk):
+    return "\n".join(request.said for request in desk.ai.requests)
+
+
+class TestMaskingPlaces:
+    @pytest.mark.parametrize(("text", "secrets"), PLACES)
+    def test_a_place_is_hidden(self, text, secrets):
+        masked = mask(text, KNOWN)
+        assert masked is None or got_through(secrets, masked.text) == []
+
+    @pytest.mark.parametrize(("text", "secrets"), BARE_PLACES)
+    def test_an_answer_to_our_question_is_hidden(self, text, secrets):
+        masked = mask(text, asked_for_address())
+        assert masked is None or got_through(secrets, masked.text) == []
+
+    @pytest.mark.parametrize(
+        ("text", "secret", "kept"),
+        [
+            ("shanti niwas ke paas hoon, kal shaam ko aana", "shanti", "kal shaam ko aana"),
+            ("I stay opposite rose garden, come tomorrow at 5 pm", "rose", "come tomorrow at 5 pm"),
+            ("शांति निवास के पास हूँ, कल शाम को आना", "शांति", "कल शाम को आना"),
+            ("முருகன் கோவில் அருகில், நாளை மாலை வாங்க", "முருகன்", "நாளை மாலை வாங்க"),
+        ],
+    )
+    def test_the_rest_of_the_message_still_reaches_the_ai(self, text, secret, kept):
+        """Refusing the whole message would lose the day the customer gave."""
+        masked = mask(text, KNOWN)
+        assert secret not in masked.text
+        assert "[ADDRESS]" in masked.text and masked.text.endswith(kept)
+
+    @pytest.mark.parametrize(
+        ("text", "secrets", "kept"),
+        [
+            ("Shanti Niwas ke paas hoon, call 1200000456", ["shanti", "1200000456"], "ke paas hoon"),
+            ("zubeida, rose villa ke paas aana", ["zubeida", "rose"], "ke paas aana"),
+        ],
+    )
+    def test_the_other_details_are_still_hidden(self, text, secrets, kept):
+        masked = mask(text, KNOWN)
+        assert got_through(secrets, masked.text) == []
+        assert kept in masked.text
+
+    def test_a_house_number_is_not_mistaken_for_a_time(self):
+        masked = mask("krishna kunj 14, kal 5 baje aana", KNOWN)
+        assert "14" not in masked.text and masked.text.endswith("kal 5 baje aana")
+
+    @pytest.mark.parametrize("text", NOT_PLACES)
+    def test_a_message_without_a_place_is_not_changed(self, text):
+        assert mask(text, KNOWN) == MaskedText(text)
+
+    @pytest.mark.parametrize("text", OTHER_WISHES)
+    def test_another_wish_is_heard_when_we_asked_for_the_address(self, text):
+        assert mask(text, asked_for_address()) == MaskedText(text)
+
+    def test_the_samples_are_heard_when_we_asked_for_the_address(self):
+        for text, sample in sample_turns().items():
+            if sample["gold"]["action"] != "address_update" and sample["reason_code"] == "ADDRESS_ISSUE":
+                assert mask(text, asked_for_address()) == MaskedText(text), text
+
+
+class TestPlacesInAChat:
+    """The same through the whole app: what really goes out to the AI, and what the customer hears."""
+
+    @pytest.mark.parametrize(("text", "secrets"), [*PLACES, *BARE_PLACES])
+    def test_nothing_goes_out_after_we_asked_for_the_address(self, console, text, secrets):
+        chat = open_chat(console, reason_code="ADDRESS_ISSUE")
+        chat.say(text, **MOVES)
+        assert got_through(secrets, sent_to_ai(console)) == []
+
+    @pytest.mark.parametrize(("text", "secrets"), PLACES)
+    def test_nothing_goes_out_when_we_asked_for_something_else(self, console, text, secrets):
+        chat = open_chat(console)
+        chat.say(text, **MOVES)
+        assert got_through(secrets, sent_to_ai(console)) == []
+
+    def test_a_new_place_when_we_asked_whether_the_address_is_correct(self, console):
+        """No part is asked for here, but the customer is about to correct the address."""
+        chat = open_chat(console, reason_code="ADDRESS_ISSUE")
+        chat.say("Flat 9, Rose Villa, near City Mall, 400050")
+        assert chat.keys == ["confirm_address", "confirm_question"]
+        chat.say("lokhandwala hai", intent="change_address")
+        assert got_through(["lokhandwala"], sent_to_ai(console)) == []
+
+    def test_the_customer_is_asked_for_the_missing_part_and_can_finish(self, console):
+        chat = open_chat(console, reason_code="ADDRESS_ISSUE")
+        chat.say("shanti niwas, andheri west", **MOVES)
+        assert chat.keys == ["ask_line1"]
+        assert chat.writes() == []
+        chat.say("Flat 9, Shanti Niwas, near City Mall, 400050")
+        chat.say("yes")
+        assert chat.writes() == ["address"]
+
+    def test_a_place_without_a_clear_wish_does_not_go_to_the_desk(self, console):
+        chat = open_chat(console, reason_code="ADDRESS_ISSUE")
+        for text in ("lokhandwala, andheri", "krishna kunj"):
+            chat.say(text)
+        assert ["to_desk"] not in chat.all_keys()
+
+    def test_a_day_given_with_a_place_is_kept(self, console):
+        chat = open_chat(console)
+        chat.say("shanti niwas ke paas hoon, kal shaam ko aana", **TOMORROW_EVENING)
+        assert chat.keys == ["confirm_booking", "confirm_question"]
+        chat.say("haan")
+        assert chat.bookings == [f"{WED} evening"]
+
+    def test_an_answer_about_the_day_keeps_its_words_after_an_address(self, console):
+        """Once we ask for a day, the reply is no longer read as an address."""
+        chat = open_chat(console, reason_code="ADDRESS_ISSUE")
+        chat.say("Flat 9, Rose Villa, near City Mall, 400050")
+        chat.say("yes")
+        chat.say("jab cousin aayega tab", intent="unclear")
+        assert console.ai.requests[-1].said == "jab cousin aayega tab"
+
+    def test_the_logs_hold_no_place(self, console, caplog):
+        caplog.set_level(logging.DEBUG)
+        for text, _ in PLACES[:6]:
+            open_chat(console, reason_code="ADDRESS_ISSUE").say(text)
+        assert caplog.text
+        assert got_through(["shanti", "andheri", "lokhandwala", "rose garden"], caplog.text) == []
